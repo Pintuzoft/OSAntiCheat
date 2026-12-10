@@ -183,6 +183,14 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
             else Logger.LogInformation("{Message}", message);
         }
         _overlayNotes.Clear();
+
+        // A generated config keeps the AutoActionEdges it was written with: edges added by later
+        // releases stay unarmed until someone edits the file. Say so at every load.
+        string[] unarmed = new OSAntiCheatConfig().AutoActionEdges.Except(Config.AutoActionEdges).ToArray();
+        if (unarmed.Length > 0)
+            Logger.LogWarning("[OSAC] AutoActionEdges in the config lacks default edge(s) [{Edges}] — they will " +
+                "be logged as NOT ARMED and never act. Add them to OSAntiCheat.json (or the .local.json overlay) " +
+                "unless this is deliberate.", string.Join(", ", unarmed));
         _engine.TierRaised += OnTierRaised;
 
         // Map each detector to its response class so an alert can be labelled by the highest tier
@@ -422,11 +430,22 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         // The airgain edge has a dedicated response (freeze in place) that needs no edge-list entry;
         // every other edge must be explicitly armed in AutoActionEdges.
         bool airgainFreeze = edge == "airgain-chain" && Config.AirGainFreezeSeconds != 0f;
-        if (!airgainFreeze && Array.IndexOf(Config.AutoActionEdges, edge) < 0) return;
-
         var suspect = Utilities.GetPlayerFromSlot(signal.PlayerSlot);
         // Never act on bots (test subjects under IncludeBots) or a player already gone.
         if (suspect is null || !suspect.IsValid || suspect.IsBot) return;
+
+        if (!airgainFreeze && Array.IndexOf(Config.AutoActionEdges, edge) < 0)
+        {
+            // An edge that fired and was not armed must leave a trace. 2026-12-10 de_kaya:
+            // "silent-far-hs" fired twice on a rage silent-aimer and nothing happened, nothing
+            // was logged — the server's generated config still carried the edge list from before
+            // the edge existed, and an existing key never picks up a new default.
+            _alerts?.LogAction(signal, edge, "NOT ARMED: edge missing from AutoActionEdges",
+                suspect.PlayerName, suspect.SteamID.ToString(), Server.MapName);
+            Logger.LogWarning("[OSAC] edge [{Edge}] fired on {Name} ({SteamId}) but is not in AutoActionEdges — " +
+                "no action taken :: {Reason}", edge, suspect.PlayerName, suspect.SteamID, signal.Reason);
+            return;
+        }
 
         string Fill(string template) => template
             .Replace("{slot}", suspect.Slot.ToString())

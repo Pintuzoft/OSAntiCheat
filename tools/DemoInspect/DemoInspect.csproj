@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="DemoFile.Game.Cs" Version="0.44.1" />
+    <PackageReference Include="DemoFile.Game.Cs" Version="0.47.1" />
   </ItemGroup>
 
 </Project>

@@ -4,6 +4,33 @@ Version history for OSAntiCheat, newest first. Every release gets an entry here;
 describes the current state only. Player/admin names follow the pseudonym scheme from
 [TODO.md](TODO.md) (Cn = typed cheater, Gn = griefer, Rn = regular, An = admin).
 
+## v0.9.115 — an edge that fires and does nothing must say so (the first live silent-far-hs hit went unenforced)
+
+2026-12-10, de_kaya: C12, a deagle rage silent-aimer, killed the whole enemy team two rounds
+running — 14 shots, 13 hits, 11 headshots, with the view 6.6° to 57° off the victim. Live
+v0.9.114 did everything a detector can: the far-precision whisper, then the `silent-far-hs` edge
+three seconds later (and again on the third victim), Review / Logic Breach, and the admin chat
+line "hits without looking at the target". The offline replay agrees (edge ×2, the other nine
+players without a single signal). What did not happen was the kick: no action row, no log line,
+and C12 played another round before an admin banned by hand. The only silent path through
+`Enforce` is an edge missing from `AutoActionEdges` — a generated config keeps the list it was
+written with, so an edge added by a later release stays unarmed on every server that already had
+the key, and nothing ever told anyone.
+
+- **An unarmed edge leaves a trace.** When a signal carries an edge that is not in
+  `AutoActionEdges`, the plugin writes an `action` row with the command
+  `NOT ARMED: edge missing from AutoActionEdges` and a warning in the server log.
+- **The load says which default edges the config lacks.** One warning at every plugin load
+  listing default edges absent from the configured `AutoActionEdges`. Deliberate removals just
+  see the reminder; stale configs get found the day of the deploy, not the night of the cheater.
+- **Servers upgrading from before v0.9.113:** add `"silent-far-hs"` (and check that
+  `"blind-hs-burst"` is there) to `AutoActionEdges` in `OSAntiCheat.json` or the
+  `.local.json` overlay.
+- Built against CounterStrikeSharp API 1.0.381. Tools: DemoFile.Game.Cs 0.44.1 → 0.47.1
+  (0.44.1 fails December demos with "Delta on non-existent entity").
+
+Config schema unchanged (v31). 143 tests.
+
 ## v0.9.114 — a glimpse at the trigger is still a glimpse (the first stale-grade alert was a regular)
 
 Four quiet evenings after v0.9.113 (2026-09-21→24: 758 log rows, ~50 players, aim.drift at zero
