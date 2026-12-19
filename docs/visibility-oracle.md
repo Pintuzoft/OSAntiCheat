@@ -73,43 +73,71 @@ guarantees, and what the plugin relies on:
 it drives is ValveResourceFormat's CLI, pinned on its own to 21.2 — CS2FOW 0.3.1 bundles VRF
 19.2, which cannot read maps compiled with the newer KV3 encoding (`Unknown KVType ... 26
 (0x1A)`), and exits 0 after a decode exception, which leaves the baker reporting only "VRF
-did not emit a physics GLB". Both archives are SHA256-checked on download and both binaries are hash-checked on every
-run. A failed download or a mismatch aborts; the bundled VRF is never a fallback. `--vrf
-<path>` / `VRF_CLI` selects another CLI explicitly (one older than the pin is refused unless
-`ALLOW_OLD_VRF=1`); `CS2FOW_DIR` selects another unpacked CS2FOW.
+did not emit a physics GLB". Both archives are SHA256-checked on download and both binaries
+are hash-checked on every run. A failed download or a mismatch aborts; the bundled VRF is
+never a fallback. `--vrf <path>` / `VRF_CLI` selects another CLI explicitly (one older than
+the pin is refused unless `ALLOW_OLD_VRF=1`); `CS2FOW_DIR` selects another unpacked CS2FOW.
+
+**A bake belongs to a map identity, not a map name.** The game ships `de_nuke` and a workshop
+item ships another `de_nuke`; two workshop items ship a summer and a winter `de_island` under
+one name. Bakes are kept apart by where their source lives:
+
+```
+<bakes>/standard/<map>.bvh8                 a VPK outside the Steam workshop tree
+<bakes>/workshop/<workshop id>/<map>.bvh8   a VPK under .../workshop/content/<app>/<id>/
+<bakes>/archive/<same structure>/<map>-<crc>.bvh8
+<bakes>/bake-manifest.tsv
+```
+
+One workshop item may hold several maps; each is its own file under that id. The VPK index is
+sorted, so the result is the same on every run. `--index` prints the identity → map →
+container table and lists every name that exists under more than one identity.
 
 **Publication is staged.** A bake is written to `<bakes>/.staging`, checked with
 `--inspect-bvh8` (parses, right map name, has triangles), copied to `archive/`, and only then
-moved over `<map>.bvh8`. A failed bake leaves the published file exactly as it was. Nothing in
+moved into place. A failed bake leaves the published file exactly as it was. Nothing in
 `archive/` is overwritten: a rebake of the same map source that comes out different (a tool
 change) is kept beside the original as `<map>-<crc>.t<tool>.bvh8`.
 
-**`manifest.v2.tsv` is the record of what each bake describes.** One row per map: the last
-attempt (status, failure class, container, workshop id, tools) and the published bake's
+**`bake-manifest.tsv` is the record of what each bake describes.** One row per identity and
+map: the last attempt (status, failure class, container, tools) and the published bake's
 provenance (`good_*`: its source files as `name|size|mtime` for the container and every
-multipart segment, its source CRC, the tools, the date). A map is rebaked when its sources or
-either tool changed; unchanged maps are skipped.
+multipart segment, its source CRC32, the tools, the date) and path. A bake is rebuilt when its
+sources or either tool changed; unchanged ones are skipped. `archive/bakes-history-v2.tsv`
+is the era index with the same identity (`date, identity, map, crc, container, tools`).
 
-**The plugin trusts a bake only while that record still matches the disk.** At map load
-`MapBakeService` re-stats the recorded source files (`RequireVerifiedBakes`, default true). If
-the map changed and no rebake succeeded, or the map has no row, or the name is ambiguous, the
-log says `[geo] bake for '<map>' NOT TRUSTED: <why> — geo gate inactive this map` and
-`wallhack.track` runs as it does without a bake (spotted-only). A failed rebake of a map that
-did *not* change keeps its last valid bake in use. Servers that place bakes by hand have no
-manifest: set `RequireVerifiedBakes` to false there and keep the bakes current yourself.
+**The plugin first decides which bake is the loaded map.** At map start it reads the mounted
+addon from the engine's `server_spawn` event — for a workshop map, the workshop item id, the
+same value a SourceTV demo header records as `addons` — and logs it
+(`[geo] server_spawn: map 'de_island', addon '3113300441'`). Then:
 
-**Map names found in several containers.** The index is sorted, so the choice is the same on
-every run. Copies with identical content bake from the first; copies that differ are reported
-as `AMBIGUOUS` and nothing is published until `<bakes>/map-sources.tsv` settles it. A line is
-`<map><TAB><choice>`: a workshop id, a container path, or the word `workshop` or `game` (the
-copy under the Steam workshop tree, or the game's own). The map `*` sets the default for every
-name without its own line — `*<TAB>workshop` on a server that runs workshop maps, where the
-game's own `de_nuke` sits beside a workshop `de_nuke`. The choice `skip` leaves a name out of the run on purpose (a stub scene that lists as a map)
-and names it in every summary. Two servers that run different versions
-of one map name need separate bakes directories (`BakesDir`), each with its own file. `--index` prints the whole map → container
-table without baking anything.
+| the server reports | the map name exists as | bake used |
+|---|---|---|
+| a workshop item | …that item, among others | that item's |
+| a workshop item | only other identities | none — a standard `de_nuke` is not a substitute for a workshop `de_nuke` |
+| nothing | exactly one identity | that one |
+| nothing | several identities | none |
 
-**Failure classes** (per-map tool output is kept in `<bakes>/logs/<map>.log`):
+"Nothing reported" means not known, never "standard". Several mounted addons are matched
+against the map name, not taken in order. Whenever no bake is chosen the log says why —
+`[geo] bake for 'de_island' not used: the map name exists as workshop/3113300441,
+workshop/3500198546 and the server did not report which workshop item is loaded — geo gate
+inactive this map` — and `wallhack.track` runs spotted-only, as it does without a bake.
+
+**Then it checks the bake still describes the disk.** `MapBakeService` re-stats the recorded
+source files (`RequireVerifiedBakes`, default true). If the map changed and no rebake
+succeeded: `[geo] bake for '<map>' NOT TRUSTED: <why> — geo gate inactive this map`. A failed
+rebake of a map that did *not* change keeps its last valid bake in use.
+
+**Recorded demos** carry the identity in their header (`CDemoFileHeader.map_name` /
+`.addons`). `DemoMapIdentity` reads it without a demo parser and `tools/Sweep --bakes` uses
+it to pick the bake; a demo header with no addon is a standard map.
+
+**Leaving a scene out on purpose.** `<bakes>/skip-maps.txt`, one name per line (`<map>` or
+`<identity>/<map>`), for a stub scene that lists as a map and can never bake. Skipped names
+are printed in every summary.
+
+**Failure classes** (tool output per bake is kept in `<bakes>/logs/<identity>/<map>.log`):
 
 | class | meaning |
 |---|---|
@@ -119,23 +147,38 @@ table without baking anything.
 | `missing-physics` | the container holds no world physics at all — a helper/skybox scene; listed apart, not counted as a failure |
 | `empty-geometry` / `invalid-geometry` | physics decoded but held no usable triangles |
 | `invalid-output` | the baker wrote a file that does not validate, or one for another map name |
+| `duplicate-in-identity` (status `ambiguous`) | two containers of one identity hold different maps under the name |
 | `vrf-error` / `vrf-timeout` / `unreadable-vpk` / `baker-error` | as named |
 
-**Upgrading from the v1 script.** The first run finds no `manifest.v2.tsv` and rebuilds every
-map once with the pinned tools (the old manifest says nothing about which tools made a bake).
-Until that run has finished, a plugin with `RequireVerifiedBakes` on treats every bake as
-unverified. Order: let the new script complete one `--all` run, then load the new plugin — or
-load the plugin first and accept spotted-only behaviour until the next bake.
+### Existing installations
 
-**Rolling back.** The v1 files are untouched: `manifest.tsv` is never written by the new
-script and `archive/bakes-history.tsv` keeps its three-column format. Put the previous
-`bake-maps.sh` back and it continues from its own manifest; `manifest.v2.tsv`, `logs/`,
-`.staging/`, `vrf-cli-21.2/` and `archive/bakes-history-v2.tsv` can stay or be removed. To keep
-the new script but return to trusting any bake that is present, set `RequireVerifiedBakes` to
-false.
+What an installation baked by the previous script has, and what happens to it:
 
-`tests/bake-maps.test.sh` exercises all of the above against stand-in tools (no game data
-needed).
+| existing | after the upgrade |
+|---|---|
+| `<bakes>/<map>.bvh8` (flat) | left in place, never written again, not read by the plugin while `RequireVerifiedBakes` is on |
+| `<bakes>/manifest.tsv` | untouched |
+| `<bakes>/archive/<map>-<crc>.bvh8` | untouched; new archive files go under `archive/standard/` and `archive/workshop/<id>/` |
+| `<bakes>/archive/bakes-history.tsv` | still appended, same three columns (it cannot tell two identities of one name apart — use `bakes-history-v2.tsv` for that) |
+| `BakesDir` in the plugin config | unchanged — same directory |
+| the bake cron line | unchanged — same arguments |
+
+- The first run of the new script bakes every map once into the new layout (the old
+  manifest says neither which tools made a bake nor which identity it is). Expect minutes.
+- Until that run has finished, a plugin with `RequireVerifiedBakes` on has nothing it can
+  verify and the geo gate is inactive. Order: let the new script finish one `--all` run, then
+  load the new plugin — or load the plugin first and accept spotted-only until the next bake.
+- Bakes placed by hand as flat `<map>.bvh8` files, with no manifest: set `RequireVerifiedBakes`
+  to false and the plugin keeps loading them exactly as before.
+- The flat files are stale from the upgrade on. Delete them once the new layout is in use and
+  no rollback is planned; nothing does it automatically.
+
+**Rolling back.** Put the previous `bake-maps.sh` and plugin back: the old script continues
+from its own `manifest.tsv` and rewrites the flat files whose maps changed in the meantime.
+`standard/`, `workshop/`, `bake-manifest.tsv`, `logs/`, `.staging/`, `vrf-cli-21.2/` and
+`archive/bakes-history-v2.tsv` can stay or be removed.
+
+`tests/bake-maps.test.sh` exercises the script against stand-in tools (no game data needed).
 
 ## Fidelity and performance
 
