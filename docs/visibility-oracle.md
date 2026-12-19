@@ -49,6 +49,7 @@ tools/VisOracle:
   osac-visoracle info  <bake.bvh8>                      # header + validation
   osac-visoracle ray   <bake.bvh8> x1 y1 z1 x2 y2 z2    # BLOCKED/CLEAR
   osac-visoracle bench <bake.bvh8> [queries]            # throughput check
+  osac-visoracle compare <a.bvh8> <b.bvh8> [queries]    # same triangles? same verdicts?
 ```
 
 ## Getting bakes
