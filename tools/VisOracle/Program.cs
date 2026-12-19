@@ -13,7 +13,7 @@ if (args.Length < 2)
         usage: osac-visoracle info <bake.bvh8>
                osac-visoracle ray <bake.bvh8> <x1> <y1> <z1> <x2> <y2> <z2>
                osac-visoracle bench <bake.bvh8> [queries]
-               osac-visoracle compare <a.bvh8> <b.bvh8> [queries]   # same geometry? same verdicts?
+               osac-visoracle compare <old.bvh8> <new.bvh8> [queries] [--dump diffs.tsv]
         """);
     return 2;
 }
@@ -96,6 +96,9 @@ switch (command)
     {
         // Two bakes of what should be the same map (e.g. made with different VRF versions):
         // are the triangles the same, and does any line of sight get a different verdict?
+        // A is the reference (old), B the candidate (new). The geo gate keeps a wallhack
+        // candidate only when the line of sight is BLOCKED, so CLEAR -> BLOCKED is the
+        // direction that could add signals; BLOCKED -> CLEAR could only remove them.
         Bvh8Map other;
         try { other = Bvh8Format.Load(args[2]); }
         catch (Exception exception) when (exception is Bvh8FormatException or IOException)
@@ -103,7 +106,13 @@ switch (command)
             Console.Error.WriteLine($"error: {exception.Message}");
             return 1;
         }
-        int queries = args.Length > 3 && int.TryParse(args[3], out int parsed) ? parsed : 500_000;
+        int queries = 500_000;
+        string? dumpPath = null;
+        for (int index = 3; index < args.Length; index++)
+        {
+            if (args[index] == "--dump" && index + 1 < args.Length) dumpPath = args[++index];
+            else if (int.TryParse(args[index], out int parsed)) queries = parsed;
+        }
         Console.WriteLine($"A: {map.MapName}  crc 0x{map.SourceCrc32:x8}  {map.TriangleCount} triangles  {map.NodeCount} nodes  {map.PacketCount} packets  depth {map.MaxDepth}");
         Console.WriteLine($"B: {other.MapName}  crc 0x{other.SourceCrc32:x8}  {other.TriangleCount} triangles  {other.NodeCount} nodes  {other.PacketCount} packets  depth {other.MaxDepth}");
         if (map.SourceCrc32 != other.SourceCrc32)
@@ -111,61 +120,95 @@ switch (command)
 
         var trianglesA = Triangles(map);
         var trianglesB = Triangles(other);
-        // Exact: the three corners bit for bit, order-independent. Rounded: corners snapped to
-        // 1/8 unit, which forgives float noise from a different export path.
-        foreach (var (label, scale) in new[] { ("exact", 0f), ("to 1/8 unit", 8f) })
+        // Exact: the three corners bit for bit, in any stored order. Snapped: corners rounded
+        // to 1/8 unit, which forgives float noise from a different export path.
+        var uniqueA = new List<(Vector3 A, Vector3 B, Vector3 C)>();
+        var uniqueB = new List<(Vector3 A, Vector3 B, Vector3 C)>();
+        foreach (var (label, scale) in new[] { ("exact", 0f), ("corners snapped to 1/8 unit", 8f) })
         {
-            var counts = new Dictionary<(Vector3, Vector3, Vector3), int>();
-            foreach (var triangle in trianglesA)
+            var counts = new Dictionary<(Vector3, Vector3, Vector3), List<int>>();
+            for (int index = 0; index < trianglesA.Count; index++)
             {
-                var key = Canonical(triangle, scale);
-                counts[key] = counts.GetValueOrDefault(key) + 1;
+                var key = Canonical(trianglesA[index], scale);
+                if (!counts.TryGetValue(key, out var list)) counts[key] = list = new List<int>(1);
+                list.Add(index);
             }
-            int onlyB = 0;
+            var onlyB = new List<(Vector3, Vector3, Vector3)>();
             foreach (var triangle in trianglesB)
             {
-                var key = Canonical(triangle, scale);
-                if (counts.TryGetValue(key, out int left) && left > 0) counts[key] = left - 1;
-                else onlyB++;
+                if (counts.TryGetValue(Canonical(triangle, scale), out var list) && list.Count > 0) list.RemoveAt(list.Count - 1);
+                else onlyB.Add(triangle);
             }
-            int onlyA = counts.Values.Sum();
-            Console.WriteLine($"triangles ({label}): {trianglesA.Count - onlyA} shared, {onlyA} only in A, {onlyB} only in B");
+            var onlyA = counts.Values.SelectMany(list => list).Select(index => trianglesA[index]).ToList();
+            Console.WriteLine($"triangles, {label}: {trianglesA.Count - onlyA.Count} shared, {onlyA.Count} only in A, {onlyB.Count} only in B" +
+                FormattableString.Invariant($" (area only-A {onlyA.Sum(Area):f1} u², only-B {onlyB.Sum(Area):f1} u²)"));
+            if (scale > 0f) { uniqueA = onlyA; uniqueB = onlyB; }
         }
+        foreach (var (name, list) in new[] { ("A", uniqueA), ("B", uniqueB) })
+            foreach (var triangle in list.OrderByDescending(Area).Take(10))
+                Console.WriteLine(FormattableString.Invariant(
+                    $"  only in {name}: area {Area(triangle):f2} u², corners ({triangle.A.X:f2} {triangle.A.Y:f2} {triangle.A.Z:f2}) ({triangle.B.X:f2} {triangle.B.Y:f2} {triangle.B.Z:f2}) ({triangle.C.X:f2} {triangle.C.Y:f2} {triangle.C.Z:f2})"));
+        var uniquePoints = uniqueA.Concat(uniqueB).Take(5000)
+            .SelectMany(t => new[] { t.A, t.B, t.C, (t.A + t.B + t.C) / 3f }).ToArray();
 
-        // Segments anchored near real geometry (a random point in the whole bounding box is
-        // mostly empty sky): from near one triangle to near another, at fight distances.
+        using var dump = dumpPath is null ? null : new StreamWriter(dumpPath);
+        dump?.WriteLine("regime\tchange\tx1\ty1\tz1\tx2\ty2\tz2\tlength\tnearest_differing_triangle_u");
         var random = new Random(1337);
-        Vector3 Near((Vector3 A, Vector3 B, Vector3 C) triangle, float spread) =>
-            (triangle.A + triangle.B + triangle.C) / 3f + new Vector3(
-                ((float)random.NextDouble() - 0.5f) * 2f * spread,
-                ((float)random.NextDouble() - 0.5f) * 2f * spread,
-                ((float)random.NextDouble() - 0.5f) * spread);
-        int tested = 0, blockedA = 0, blockedB = 0, differ = 0, attempts = 0;
-        var examples = new List<string>();
-        while (tested < queries && attempts < queries * 20)
+        int totalDiffer = 0;
+        // Two regimes. "long": from near one surface to near another across the map, fight
+        // distances. "near": starts a body-width off a surface (along its normal) and runs a
+        // short way in a random direction — the mix a player hugging cover produces, with far
+        // more CLEAR answers than the long regime.
+        foreach (string regime in new[] { "long", "near" })
         {
-            attempts++;
-            var origin = Near(trianglesA[random.Next(trianglesA.Count)], 200f);
-            var target = Near(trianglesA[random.Next(trianglesA.Count)], 200f);
-            float distance = Vector3.Distance(origin, target);
-            if (distance < 50f || distance > 4000f) continue;
-            tested++;
-            bool a = Bvh8Raycaster.SegmentBlocked(map, origin, target).Blocked;
-            bool b = Bvh8Raycaster.SegmentBlocked(other, origin, target).Blocked;
-            if (a) blockedA++;
-            if (b) blockedB++;
-            if (a != b)
+            int tested = 0, blockedA = 0, blockedB = 0, clearToBlocked = 0, blockedToClear = 0, attempts = 0;
+            var examples = new List<string>();
+            while (tested < queries && attempts < queries * 30)
             {
-                differ++;
-                if (examples.Count < 5)
-                    examples.Add(FormattableString.Invariant(
-                        $"  A {(a ? "BLOCKED" : "CLEAR")} / B {(b ? "BLOCKED" : "CLEAR")}: {origin.X:f1} {origin.Y:f1} {origin.Z:f1} -> {target.X:f1} {target.Y:f1} {target.Z:f1}"));
+                attempts++;
+                Vector3 origin, target;
+                var first = trianglesA[random.Next(trianglesA.Count)];
+                if (regime == "long")
+                {
+                    origin = Jitter(Centroid(first), 200f, random);
+                    target = Jitter(Centroid(trianglesA[random.Next(trianglesA.Count)]), 200f, random);
+                    float distance = Vector3.Distance(origin, target);
+                    if (distance < 50f || distance > 4000f) continue;
+                }
+                else
+                {
+                    var normal = Vector3.Cross(first.B - first.A, first.C - first.A);
+                    if (normal.LengthSquared() < 1e-6f) continue;
+                    normal = Vector3.Normalize(normal) * (random.Next(2) == 0 ? 1f : -1f);
+                    origin = Centroid(first) + normal * (16f + 56f * (float)random.NextDouble());
+                    var direction = new Vector3((float)random.NextDouble() - 0.5f, (float)random.NextDouble() - 0.5f,
+                        ((float)random.NextDouble() - 0.5f) * 0.4f);
+                    if (direction.LengthSquared() < 1e-4f) continue;
+                    target = origin + Vector3.Normalize(direction) * (50f + 750f * (float)random.NextDouble());
+                }
+                tested++;
+                bool a = Bvh8Raycaster.SegmentBlocked(map, origin, target).Blocked;
+                bool b = Bvh8Raycaster.SegmentBlocked(other, origin, target).Blocked;
+                if (a) blockedA++;
+                if (b) blockedB++;
+                if (a == b) continue;
+                if (b) clearToBlocked++; else blockedToClear++;
+                float nearest = float.NaN;
+                if (uniquePoints.Length > 0)
+                    nearest = uniquePoints.Min(point => DistanceToSegment(point, origin, target));
+                string line = FormattableString.Invariant(
+                    $"{regime}\t{(b ? "CLEAR->BLOCKED" : "BLOCKED->CLEAR")}\t{origin.X:f2}\t{origin.Y:f2}\t{origin.Z:f2}\t{target.X:f2}\t{target.Y:f2}\t{target.Z:f2}\t{Vector3.Distance(origin, target):f1}\t{nearest:f1}");
+                dump?.WriteLine(line);
+                if (examples.Count < 8) examples.Add("  " + line.Replace('\t', ' '));
             }
+            totalDiffer += clearToBlocked + blockedToClear;
+            Console.WriteLine(FormattableString.Invariant(
+                $"segments [{regime}]: {tested} tested, blocked A {100.0 * blockedA / Math.Max(1, tested):f2}% / B {100.0 * blockedB / Math.Max(1, tested):f2}%"));
+            Console.WriteLine(FormattableString.Invariant(
+                $"  CLEAR->BLOCKED {clearToBlocked} ({100.0 * clearToBlocked / Math.Max(1, tested):f5}%)   BLOCKED->CLEAR {blockedToClear} ({100.0 * blockedToClear / Math.Max(1, tested):f5}%)"));
+            foreach (var example in examples) Console.WriteLine(example);
         }
-        Console.WriteLine($"segments: {tested} tested (50-4000u, anchored near geometry), blocked A {100.0 * blockedA / Math.Max(1, tested):f1}% / B {100.0 * blockedB / Math.Max(1, tested):f1}%");
-        Console.WriteLine($"verdicts differ: {differ} ({100.0 * differ / Math.Max(1, tested):f4}%)");
-        foreach (var example in examples) Console.WriteLine(example);
-        return differ == 0 ? 0 : 3;
+        return totalDiffer == 0 ? 0 : 3;
     }
 
     default:
@@ -211,4 +254,20 @@ static (Vector3, Vector3, Vector3) Canonical((Vector3 A, Vector3 B, Vector3 C) t
     var corners = new[] { Snap(triangle.A), Snap(triangle.B), Snap(triangle.C) };
     Array.Sort(corners, (p, q) => p.X != q.X ? p.X.CompareTo(q.X) : p.Y != q.Y ? p.Y.CompareTo(q.Y) : p.Z.CompareTo(q.Z));
     return (corners[0], corners[1], corners[2]);
+}
+
+static Vector3 Centroid((Vector3 A, Vector3 B, Vector3 C) t) => (t.A + t.B + t.C) / 3f;
+
+static float Area((Vector3 A, Vector3 B, Vector3 C) t) => Vector3.Cross(t.B - t.A, t.C - t.A).Length() / 2f;
+
+static Vector3 Jitter(Vector3 point, float spread, Random random) => point + new Vector3(
+    ((float)random.NextDouble() - 0.5f) * 2f * spread,
+    ((float)random.NextDouble() - 0.5f) * 2f * spread,
+    ((float)random.NextDouble() - 0.5f) * spread);
+
+static float DistanceToSegment(Vector3 point, Vector3 a, Vector3 b)
+{
+    var ab = b - a;
+    float t = Math.Clamp(Vector3.Dot(point - a, ab) / ab.LengthSquared(), 0f, 1f);
+    return Vector3.Distance(point, a + ab * t);
 }
