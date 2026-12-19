@@ -25,9 +25,12 @@
 # MAP IDENTITY. Workshop maps are not <map>.vpk files: each workshop item is a numeric
 # container VPK holding maps/<map>.vpk nested inside. Every VPK under the server root is
 # indexed (sorted, so the result is the same every run). A map name found in more than one
-# container is baked only when the copies are byte-identical or when
-# <output-dir>/map-sources.tsv pins it (lines: <map><TAB><workshop id or container path>);
-# otherwise it is reported as "ambiguous" and nothing is published for it.
+# container is baked only when the copies hold the same world physics or when
+# <output-dir>/map-sources.tsv settles it; otherwise it is reported as "ambiguous" and
+# nothing is published for it. Lines in that file are <map><TAB><choice>, where the choice
+# is a workshop id, a container path, or the word "workshop" or "game" (the copy under the
+# Steam workshop tree, or the game's own). A line for the map "*" is the default for every
+# name without its own line — "*<TAB>workshop" on a server that runs workshop maps.
 #
 # INCREMENTAL. <output-dir>/manifest.v2.tsv records, per map, the source files the published
 # bake was built from (container plus every multipart segment: name|size|mtime) and the
@@ -219,10 +222,14 @@ content_id() {
 }
 
 declare -A pin
+pin_default=""
 [ -f "$output_dir/map-sources.tsv" ] && while IFS=$'\t' read -r m p _; do
     case $m in ''|\#*) continue ;; esac
-    pin[$m]=$p
+    if [ "$m" = "*" ]; then pin_default=$p; else pin[$m]=$p; fi
 done < "$output_dir/map-sources.tsv"
+
+# "workshop" for a container under the Steam workshop content tree, "game" for anything else.
+kind_of() { case $1 in */workshop/content/*) echo workshop ;; *) echo game ;; esac; }
 
 # Sets resolved_container / resolved_note for a map; returns 1 when the name is ambiguous.
 resolve_container() {
@@ -231,14 +238,28 @@ resolve_container() {
     resolved_container=""; resolved_note=""
     [ ${#list[@]} -gt 0 ] || return 2
     if [ ${#list[@]} -eq 1 ]; then resolved_container=${list[0]}; return 0; fi
-    if [ -n "${pin[$map]:-}" ]; then
+    local want=${pin[$map]:-$pin_default}
+    if [ "$want" = workshop ] || [ "$want" = game ]; then
+        # A kind, not a container: keep the copies of that kind and carry on with those.
+        local kept=()
+        for c in "${list[@]}"; do [ "$(kind_of "$c")" = "$want" ] && kept+=("$c"); done
+        if [ ${#kept[@]} -eq 1 ]; then
+            resolved_container=${kept[0]}; resolved_note="the $want copy, by map-sources.tsv (${#list[@]} containers)"
+            return 0
+        fi
+        if [ ${#kept[@]} -eq 0 ]; then
+            resolved_note="map-sources.tsv asks for the $want copy and none of ${#list[@]} containers is one"
+            return 1
+        fi
+        list=("${kept[@]}")
+    elif [ -n "$want" ]; then
         for c in "${list[@]}"; do
-            if [ "$c" = "${pin[$map]}" ] || [ "$(workshop_id_of "$c")" = "${pin[$map]}" ]; then
+            if [ "$c" = "$want" ] || [ "$(workshop_id_of "$c")" = "$want" ]; then
                 resolved_container=$c; resolved_note="pinned by map-sources.tsv (${#list[@]} containers)"
                 return 0
             fi
         done
-        resolved_note="pin '${pin[$map]}' matches none of ${#list[@]} containers"
+        resolved_note="pin '$want' matches none of ${#list[@]} containers"
         return 1
     fi
     first_id=$(content_id "${list[0]}" "$map")

@@ -98,8 +98,12 @@ manifest: set `RequireVerifiedBakes` to false there and keep the bakes current y
 
 **Map names found in several containers.** The index is sorted, so the choice is the same on
 every run. Copies with identical content bake from the first; copies that differ are reported
-as `AMBIGUOUS` and nothing is published until `<bakes>/map-sources.tsv` pins one
-(`<map><TAB><workshop id or container path>`). `--index` prints the whole map → container
+as `AMBIGUOUS` and nothing is published until `<bakes>/map-sources.tsv` settles it. A line is
+`<map><TAB><choice>`: a workshop id, a container path, or the word `workshop` or `game` (the
+copy under the Steam workshop tree, or the game's own). The map `*` sets the default for every
+name without its own line — `*<TAB>workshop` on a server that runs workshop maps, where the
+game's own `de_nuke` sits beside a workshop `de_nuke`. Two servers that run different versions
+of one map name need separate bakes directories (`BakesDir`), each with its own file. `--index` prints the whole map → container
 table without baking anything.
 
 **Failure classes** (per-map tool output is kept in `<bakes>/logs/<map>.log`):
