@@ -120,39 +120,77 @@ switch (command)
 
         var trianglesA = Triangles(map);
         var trianglesB = Triangles(other);
-        // Exact: the three corners bit for bit, in any stored order. Snapped: corners rounded
-        // to 1/8 unit, which forgives float noise from a different export path.
-        var uniqueA = new List<(Vector3 A, Vector3 B, Vector3 C)>();
-        var uniqueB = new List<(Vector3 A, Vector3 B, Vector3 C)>();
-        foreach (var (label, scale) in new[] { ("exact", 0f), ("corners snapped to 1/8 unit", 8f) })
+        // Exact: the three corners bit for bit, in any stored order.
         {
-            var counts = new Dictionary<(Vector3, Vector3, Vector3), List<int>>();
-            for (int index = 0; index < trianglesA.Count; index++)
+            var counts = new Dictionary<(Vector3, Vector3, Vector3), int>();
+            foreach (var triangle in trianglesA)
             {
-                var key = Canonical(trianglesA[index], scale);
-                if (!counts.TryGetValue(key, out var list)) counts[key] = list = new List<int>(1);
-                list.Add(index);
+                var key = Canonical(triangle, 0f);
+                counts[key] = counts.GetValueOrDefault(key) + 1;
             }
-            var onlyB = new List<(Vector3, Vector3, Vector3)>();
+            int exactShared = 0;
             foreach (var triangle in trianglesB)
             {
-                if (counts.TryGetValue(Canonical(triangle, scale), out var list) && list.Count > 0) list.RemoveAt(list.Count - 1);
-                else onlyB.Add(triangle);
+                var key = Canonical(triangle, 0f);
+                if (counts.TryGetValue(key, out int left) && left > 0) { counts[key] = left - 1; exactShared++; }
             }
-            var onlyA = counts.Values.SelectMany(list => list).Select(index => trianglesA[index]).ToList();
-            Console.WriteLine($"triangles, {label}: {trianglesA.Count - onlyA.Count} shared, {onlyA.Count} only in A, {onlyB.Count} only in B" +
-                FormattableString.Invariant($" (area only-A {onlyA.Sum(Area):f1} u², only-B {onlyB.Sum(Area):f1} u²)"));
-            if (scale > 0f) { uniqueA = onlyA; uniqueB = onlyB; }
+            Console.WriteLine($"triangles, bit-exact: {exactShared} shared of {trianglesA.Count} / {trianglesB.Count}");
         }
+        // Within tolerance: pair each triangle of A with an unused triangle of B whose three
+        // corners (in any order) each lie within `tolerance` units. A different export path
+        // moves coordinates in the last float digits; this measures by how much, and leaves
+        // only triangles that really have no counterpart.
+        const float tolerance = 0.1f;
+        var grid = new Dictionary<(int, int, int), List<int>>();
+        static (int, int, int) Cell(Vector3 v) => ((int)MathF.Floor(v.X / 4f), (int)MathF.Floor(v.Y / 4f), (int)MathF.Floor(v.Z / 4f));
+        for (int index = 0; index < trianglesB.Count; index++)
+        {
+            var cell = Cell(Centroid(trianglesB[index]));
+            if (!grid.TryGetValue(cell, out var list)) grid[cell] = list = new List<int>(2);
+            list.Add(index);
+        }
+        var usedB = new bool[trianglesB.Count];
+        var deviations = new List<float>(trianglesA.Count);
+        var uniqueA = new List<(Vector3 A, Vector3 B, Vector3 C)>();
+        foreach (var triangle in trianglesA)
+        {
+            var (cx, cy, cz) = Cell(Centroid(triangle));
+            int bestIndex = -1; float bestDeviation = tolerance;
+            for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                if (!grid.TryGetValue((cx + dx, cy + dy, cz + dz), out var list)) continue;
+                foreach (int candidate in list)
+                {
+                    if (usedB[candidate]) continue;
+                    float deviation = CornerDeviation(triangle, trianglesB[candidate]);
+                    if (deviation <= bestDeviation) { bestDeviation = deviation; bestIndex = candidate; }
+                }
+            }
+            if (bestIndex >= 0) { usedB[bestIndex] = true; deviations.Add(bestDeviation); }
+            else uniqueA.Add(triangle);
+        }
+        var uniqueB = new List<(Vector3 A, Vector3 B, Vector3 C)>();
+        for (int index = 0; index < trianglesB.Count; index++)
+            if (!usedB[index]) uniqueB.Add(trianglesB[index]);
+        deviations.Sort();
+        float Percentile(double p) => deviations.Count == 0 ? 0f : deviations[(int)Math.Min(deviations.Count - 1, p * deviations.Count)];
+        Console.WriteLine(FormattableString.Invariant(
+            $"triangles, corners within {tolerance} u: {deviations.Count} paired, {uniqueA.Count} only in A, {uniqueB.Count} only in B"));
+        Console.WriteLine(FormattableString.Invariant(
+            $"  corner movement of paired triangles: median {Percentile(0.5):g3} u, p99 {Percentile(0.99):g3} u, p99.9 {Percentile(0.999):g3} u, max {Percentile(1.0):g3} u"));
+        Console.WriteLine(FormattableString.Invariant(
+            $"  unpaired area: only-A {uniqueA.Sum(Area):f2} u², only-B {uniqueB.Sum(Area):f2} u²"));
         foreach (var (name, list) in new[] { ("A", uniqueA), ("B", uniqueB) })
-            foreach (var triangle in list.OrderByDescending(Area).Take(10))
+            foreach (var triangle in list.OrderByDescending(Area).Take(15))
                 Console.WriteLine(FormattableString.Invariant(
-                    $"  only in {name}: area {Area(triangle):f2} u², corners ({triangle.A.X:f2} {triangle.A.Y:f2} {triangle.A.Z:f2}) ({triangle.B.X:f2} {triangle.B.Y:f2} {triangle.B.Z:f2}) ({triangle.C.X:f2} {triangle.C.Y:f2} {triangle.C.Z:f2})"));
+                    $"  only in {name}: area {Area(triangle):f3} u², corners ({triangle.A.X:f3} {triangle.A.Y:f3} {triangle.A.Z:f3}) ({triangle.B.X:f3} {triangle.B.Y:f3} {triangle.B.Z:f3}) ({triangle.C.X:f3} {triangle.C.Y:f3} {triangle.C.Z:f3})"));
         var uniquePoints = uniqueA.Concat(uniqueB).Take(5000)
             .SelectMany(t => new[] { t.A, t.B, t.C, (t.A + t.B + t.C) / 3f }).ToArray();
 
         using var dump = dumpPath is null ? null : new StreamWriter(dumpPath);
-        dump?.WriteLine("regime\tchange\tx1\ty1\tz1\tx2\ty2\tz2\tlength\tnearest_differing_triangle_u");
+        dump?.WriteLine("regime\tchange\tx1\ty1\tz1\tx2\ty2\tz2\tlength\tnearest_unpaired_triangle_u\tgrazing");
         var random = new Random(1337);
         int totalDiffer = 0;
         // Two regimes. "long": from near one surface to near another across the map, fight
@@ -161,7 +199,7 @@ switch (command)
         // more CLEAR answers than the long regime.
         foreach (string regime in new[] { "long", "near" })
         {
-            int tested = 0, blockedA = 0, blockedB = 0, clearToBlocked = 0, blockedToClear = 0, attempts = 0;
+            int tested = 0, blockedA = 0, blockedB = 0, clearToBlocked = 0, blockedToClear = 0, attempts = 0, grazing = 0;
             var examples = new List<string>();
             while (tested < queries && attempts < queries * 30)
             {
@@ -196,8 +234,25 @@ switch (command)
                 float nearest = float.NaN;
                 if (uniquePoints.Length > 0)
                     nearest = uniquePoints.Min(point => DistanceToSegment(point, origin, target));
+                // Knife-edge: moving both ends by at most 0.05 u changes the verdict inside one
+                // and the same bake — the segment starts on a surface or skims an edge, and
+                // which side of it the last float digit lands on is not a difference in geometry.
+                // A robust difference is one where each bake keeps its own verdict under every nudge.
+                var nudge = new Random(tested);
+                int nudges = 256, flipsA = 0, flipsB = 0;
+                for (int k = 0; k < nudges; k++)
+                {
+                    Vector3 Small() => new Vector3((float)nudge.NextDouble() - 0.5f, (float)nudge.NextDouble() - 0.5f,
+                        (float)nudge.NextDouble() - 0.5f) * 0.1f;
+                    var movedOrigin = origin + Small();
+                    var movedTarget = target + Small();
+                    if (Bvh8Raycaster.SegmentBlocked(map, movedOrigin, movedTarget).Blocked != a) flipsA++;
+                    if (Bvh8Raycaster.SegmentBlocked(other, movedOrigin, movedTarget).Blocked != b) flipsB++;
+                }
+                bool grazes = flipsA > 0 || flipsB > 0;
+                if (grazes) grazing++;
                 string line = FormattableString.Invariant(
-                    $"{regime}\t{(b ? "CLEAR->BLOCKED" : "BLOCKED->CLEAR")}\t{origin.X:f2}\t{origin.Y:f2}\t{origin.Z:f2}\t{target.X:f2}\t{target.Y:f2}\t{target.Z:f2}\t{Vector3.Distance(origin, target):f1}\t{nearest:f1}");
+                    $"{regime}\t{(b ? "CLEAR->BLOCKED" : "BLOCKED->CLEAR")}\t{origin.X:f2}\t{origin.Y:f2}\t{origin.Z:f2}\t{target.X:f2}\t{target.Y:f2}\t{target.Z:f2}\t{Vector3.Distance(origin, target):f1}\t{nearest:f1}\t{(grazes ? $"knife-edge (verdict flips in {flipsA}/{nudges} nudges of A, {flipsB}/{nudges} of B)" : "robust")}");
                 dump?.WriteLine(line);
                 if (examples.Count < 8) examples.Add("  " + line.Replace('\t', ' '));
             }
@@ -206,6 +261,8 @@ switch (command)
                 $"segments [{regime}]: {tested} tested, blocked A {100.0 * blockedA / Math.Max(1, tested):f2}% / B {100.0 * blockedB / Math.Max(1, tested):f2}%"));
             Console.WriteLine(FormattableString.Invariant(
                 $"  CLEAR->BLOCKED {clearToBlocked} ({100.0 * clearToBlocked / Math.Max(1, tested):f5}%)   BLOCKED->CLEAR {blockedToClear} ({100.0 * blockedToClear / Math.Max(1, tested):f5}%)"));
+            if (clearToBlocked + blockedToClear > 0)
+                Console.WriteLine($"  of those, {grazing} are knife-edge (a nudge of at most 0.05 u flips the verdict within one bake), {clearToBlocked + blockedToClear - grazing} are robust");
             foreach (var example in examples) Console.WriteLine(example);
         }
         return totalDiffer == 0 ? 0 : 3;
@@ -270,4 +327,15 @@ static float DistanceToSegment(Vector3 point, Vector3 a, Vector3 b)
     var ab = b - a;
     float t = Math.Clamp(Vector3.Dot(point - a, ab) / ab.LengthSquared(), 0f, 1f);
     return Vector3.Distance(point, a + ab * t);
+}
+
+// Largest distance any corner of `a` has to move to become the matching corner of `b`, over
+// the best of the six corner orders.
+static float CornerDeviation((Vector3 A, Vector3 B, Vector3 C) a, (Vector3 A, Vector3 B, Vector3 C) b)
+{
+    float Worst(Vector3 p, Vector3 q, Vector3 r) =>
+        MathF.Max(Vector3.Distance(a.A, p), MathF.Max(Vector3.Distance(a.B, q), Vector3.Distance(a.C, r)));
+    return MathF.Min(MathF.Min(Worst(b.A, b.B, b.C), Worst(b.A, b.C, b.B)),
+        MathF.Min(MathF.Min(Worst(b.B, b.A, b.C), Worst(b.B, b.C, b.A)),
+            MathF.Min(Worst(b.C, b.A, b.B), Worst(b.C, b.B, b.A))));
 }
