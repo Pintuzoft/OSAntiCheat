@@ -136,6 +136,27 @@ check "pinned workshop id" [ "$(field de_dup 5)" = 222 ]
 run --all
 check "same selection every run" has "0 baked, 4 skipped"
 
+# --- a server-wide preference: the workshop copy of every duplicated name ---------------------
+vpk "$root/game/csgo/maps/de_both.vpk" "de_both ggg1"
+vpk "$ws/333/333.vpk" "de_both ggg2"
+vpk "$ws/444/444_dir.vpk" "de_two ggg3"
+vpk "$ws/555/555_dir.vpk" "de_two ggg4"
+run --all
+check "game and workshop copies are ambiguous without a preference" has "AMBIGUOUS: de_both"
+printf 'de_dup\t222\n*\tworkshop\n' > "$out/map-sources.tsv"
+run --all
+check "default preference picks the workshop copy" has "de_both: baking from $ws/333/333.vpk \[the workshop copy"
+check "workshop copy baked" grep -q "0xggg2" "$out/de_both.bvh8"
+check "two workshop copies stay ambiguous" has "AMBIGUOUS: de_two"
+check "explicit pin still wins over the default" [ "$(field de_dup 5)" = 222 ]
+printf 'de_dup\t222\n*\tworkshop\nde_both\tgame\nde_two\t555\n' > "$out/map-sources.tsv"
+run --all
+check "per-map kind overrides the default" has "de_both: baking from $root/game/csgo/maps/de_both.vpk \[the game copy"
+check "id pin settles two workshop copies" has "de_two: baking from $ws/555/555_dir.vpk \[pinned"
+check "preference run exits 0" [ "$rc" = 0 ]
+rm "$root/game/csgo/maps/de_both.vpk" "$ws/333/333.vpk" "$ws/444/444_dir.vpk" "$ws/555/555_dir.vpk"
+printf 'de_dup\t222\n' > "$out/map-sources.tsv"
+
 # --- tool pinning ---------------------------------------------------------------------------
 FAKE_VRF_VERSION=19.2.6339 run --all
 check "old VRF refused" [ "$rc" = 3 ]
