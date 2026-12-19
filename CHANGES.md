@@ -47,8 +47,10 @@ describe only one of them, and the old script took whichever `find` listed last.
 - **The plugin picks the bake of the map that is loaded.** It reads the mounted workshop item
   from the engine's `server_spawn` event and matches it against the manifest by workshop id
   and map name. A name that exists under several identities with no item reported gets no
-  bake; a reported item without a bake does not borrow another identity's. Either way the
-  log says why and the detector runs spotted-only.
+  bake; a reported item without a bake does not borrow another identity's. A variant that
+  failed, was skipped or was never attempted still has a manifest row and still counts, so
+  its sibling is never taken for the only map of that name. Either way the log says why and
+  the detector runs spotted-only.
 - **…and only while its sources are unchanged** (`RequireVerifiedBakes`, default true):
   `[geo] bake for '<map>' NOT TRUSTED: <why> — geo gate inactive this map`. No threshold
   changed.
@@ -77,7 +79,7 @@ plugin logs it at each map start, and until it is seen the seven shared names si
 without a bake. See [docs/visibility-oracle.md](docs/visibility-oracle.md) for upgrade order
 and rollback.
 
-Config schema v32 (`RequireVerifiedBakes`). 200 tests, 77 script checks.
+Config schema v32 (`RequireVerifiedBakes`). 209 tests, 89 script checks.
 
 ## v0.9.115 — an edge that fires and does nothing must say so (the first live silent-far-hs hit went unenforced)
 

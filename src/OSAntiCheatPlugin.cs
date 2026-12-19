@@ -621,6 +621,8 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         _silent.Reset();
         _chatThrottle.Reset(); // fresh map, fresh notice budget per player
         _bakeMap = mapName;
+        Logger.LogInformation("[geo] map start: '{Map}' (server_spawn so far: map '{SpawnMap}', addon '{Addon}')",
+            mapName, _spawnMap, _spawnAddon);
         StartBakeLoad(mapName);
     }
 

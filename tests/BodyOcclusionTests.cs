@@ -126,6 +126,27 @@ public class MapBakeServiceTests
     }
 
     [Fact]
+    public void BakedVariantBesideAFailedOne_IsNotLoadedOnItsNameAlone()
+    {
+        var dir = NewDir();
+        WriteBake(dir, "workshop/3500198546/test_map.bvh8");
+        WriteManifest(dir,
+            "workshop/3113300441\ttest_map\tfailed\tunsupported-format\t/srv/a.vpk\ts\tt\t-\t-\t-\t-\t-\t-",
+            Row("workshop/3500198546"));
+        var (unknown, unknownLog) = Load(dir);
+        Assert.Null(unknown);
+        Assert.Contains(unknownLog, line => line.Contains("did not report") && line.Contains("geo gate inactive"));
+
+        var (failedVariant, failedLog) = Load(dir, workshopIds: ["3113300441"]);
+        Assert.Null(failedVariant);
+        Assert.Contains(failedLog, line => line.Contains("workshop/3113300441") && line.Contains("no published bake")
+            && line.Contains("unsupported-format"));
+
+        var (baked, _) = Load(dir, workshopIds: ["3500198546"]);
+        Assert.NotNull(baked);
+    }
+
+    [Fact]
     public void ActiveItemWithoutABake_DoesNotUseTheStandardBake()
     {
         var dir = NewDir();
