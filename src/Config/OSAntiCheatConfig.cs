@@ -15,7 +15,7 @@ public sealed class OSAntiCheatConfig : BasePluginConfig
     // below. Pinned server values must therefore live in OSAntiCheat.local.json (the overlay, v0.9.97),
     // which regeneration never touches. After any schema-bump release: verify the overlay file exists
     // and that the load log shows its keys applied.
-    public override int Version { get; set; } = 31;
+    public override int Version { get; set; } = 32;
 
     /// <summary>
     /// Include bots as detection subjects. Bots have perfect server-driven aim so they trip the
@@ -511,6 +511,16 @@ public sealed class OSAntiCheatConfig : BasePluginConfig
     /// plugin module directory; empty disables bake loading entirely.</summary>
     [JsonPropertyName("BakesDir")]
     public string BakesDir { get; set; } = "../../bakes";
+
+    /// <summary>Use a bake only when <c>manifest.v2.tsv</c> in <see cref="BakesDir"/> (written by
+    /// <c>bake-maps.sh</c>) shows that the map files it was built from are unchanged. A failed
+    /// rebake leaves the previous bake on disk, and without this check the gate would keep
+    /// judging occlusion against walls from the map's previous version. Unverifiable = the
+    /// geo gate is inactive for that map (spotted-only behaviour, as with no bake). Set false
+    /// only when bakes are placed by hand (e.g. downloaded from CS2FOW's releases) and kept
+    /// current by other means.</summary>
+    [JsonPropertyName("RequireVerifiedBakes")]
+    public bool RequireVerifiedBakes { get; set; } = true;
 
     /// <summary>Enemy speed (u/s) at or below which it emits no footsteps. A geo-gated signal on
     /// such a silent enemy has no legitimate information channel at all (~1% of legit sessions);

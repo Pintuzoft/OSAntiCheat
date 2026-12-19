@@ -624,7 +624,8 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         string dir = Path.IsPathRooted(Config.BakesDir)
             ? Config.BakesDir
             : Path.GetFullPath(Path.Combine(ModuleDirectory, Config.BakesDir));
-        _bake.LoadFor(mapName, dir, line => Logger.LogInformation("[geo] {Line}", line));
+        _bake.LoadFor(mapName, dir, line => Logger.LogInformation("[geo] {Line}", line),
+            Config.RequireVerifiedBakes);
     }
 
     private void PollWallhack()
