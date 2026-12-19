@@ -31,6 +31,8 @@
 # is a workshop id, a container path, or the word "workshop" or "game" (the copy under the
 # Steam workshop tree, or the game's own). A line for the map "*" is the default for every
 # name without its own line — "*<TAB>workshop" on a server that runs workshop maps.
+# The choice "skip" leaves a map out of the run on purpose (a stub scene that lists as a map);
+# it is named in the summary every run.
 #
 # INCREMENTAL. <output-dir>/manifest.v2.tsv records, per map, the source files the published
 # bake was built from (container plus every multipart segment: name|size|mtime) and the
@@ -376,9 +378,13 @@ probe_physics() {
 
 json_field() { echo "$1" | grep -o "\"$2\":\"\\?[^,\"}]*" | head -1 | sed 's/.*:"\{0,1\}//'; }
 
-ok=0; skipped=0; failed=(); no_physics=(); ambiguous=(); timings=()
+ok=0; skipped=0; failed=(); no_physics=(); ambiguous=(); excluded=(); timings=()
 total_start=$(date +%s)
 for map in "${maps[@]}"; do
+    if [ "${pin[$map]:-}" = skip ]; then
+        excluded+=("$map")
+        continue
+    fi
     resolve_container "$map"; rc=$?
     if [ "$rc" = 2 ]; then
         echo "== $map: NOT FOUND in any VPK under $server_root"
@@ -498,4 +504,5 @@ fi
 for f in "${failed[@]:-}"; do [ -n "$f" ] && echo "   FAILED: $f"; done
 for f in "${ambiguous[@]:-}"; do [ -n "$f" ] && echo "   AMBIGUOUS: $f (pin a container in map-sources.tsv)"; done
 for f in "${no_physics[@]:-}"; do [ -n "$f" ] && echo "   NO WORLD PHYSICS: $f"; done
+for f in "${excluded[@]:-}"; do [ -n "$f" ] && echo "   NOT BAKED (skip in map-sources.tsv): $f"; done
 [ ${#failed[@]} -eq 0 ] && [ ${#ambiguous[@]} -eq 0 ]

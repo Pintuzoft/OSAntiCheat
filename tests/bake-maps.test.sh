@@ -103,7 +103,12 @@ rm "$root/game/csgo/maps/skymap_x.vpk"
 vpk "$root/game/csgo/maps/de_quiet.vpk" "de_quiet eee1 fail:noglb"
 run --all
 check "silent VRF failure is a failure" has "de_quiet \[no-physics-glb\]"
-rm "$root/game/csgo/maps/de_quiet.vpk"
+printf 'de_quiet\tskip\n' > "$out/map-sources.tsv"
+run --all
+check "skip leaves the map out" has "3 baked\|0 baked, 3 skipped, 0 failed"
+check "skipped map is still named" has "NOT BAKED (skip in map-sources.tsv): de_quiet"
+check "skip run exits 0" [ "$rc" = 0 ]
+rm "$out/map-sources.tsv" "$root/game/csgo/maps/de_quiet.vpk"
 
 # --- tool upgrade rebuilds everything -------------------------------------------------------
 sed -i '$ s/.*/# flavour B/' "$work/vrf"
