@@ -4,6 +4,57 @@ Version history for OSAntiCheat, newest first. Every release gets an entry here;
 describes the current state only. Player/admin names follow the pseudonym scheme from
 [TODO.md](TODO.md) (Cn = typed cheater, Gn = griefer, Rn = regular, An = admin).
 
+## v0.9.116 — a wall from last month's map is not a wall (bake failures, and what the gate did with the leftovers)
+
+The morning bake on the workshop server ended `0 baked, 158 skipped, 30 failed` — de_inferno,
+de_mirage, de_cache and two dozen workshop maps. Nearly all of them carried the same line,
+"VRF did not emit a physics GLB", which says nothing. The cause sits one layer down: CS2FOW
+0.3.1 bundles ValveResourceFormat 19.2, newer map compiles use a KV3 datatype it does not know
+(`Unknown KVType ... 26 (0x1A)`, confirmed on Windows), and VRF 19.2 exits 0 after a decode
+exception (reproduced here with an unreadable resource), so the baker sees a clean run with no
+output. VRF 21.2 reads the format, and exits non-zero when it cannot read something, which the
+baker then prints. Five of the thirty fail without that line (`nuke` and four sky/xmas scenes
+by name); their cause is not identified yet and the new failure classes are there to say.
+
+The failures were the visible half. The script baked straight into `<map>.bvh8` and kept the
+old file when a rebake failed, and the plugin checked a bake's map name and nothing else. A
+map that was updated and then failed to rebake therefore kept gating `wallhack.track` against
+the previous version's walls. The gate can only remove candidates, so stale geometry never
+adds a signal the ungated detector would not have raised — but it keeps ones a current bake
+would drop, applies the silent-enemy boost on geometry that may no longer exist, and stamps
+`[geo: occluded+team-unseen]` on a claim nobody checked. In the live log `wallhack.track` is
+shadowed throughout: 694 geo-tagged signals, none in any of the 53 alerts.
+
+- **VRF is pinned on its own (21.2), CS2FOW stays at 0.3.1.** Both downloads are
+  SHA256-verified, both binaries hash-checked every run; a failed or mismatching download
+  aborts and the bundled VRF is never a fallback. `--vrf` / `VRF_CLI` overrides explicitly.
+- **Bakes are staged, validated, then published.** `--inspect-bvh8` must accept the file, the
+  map name must match, and it must hold triangles before it replaces anything. A failed bake
+  does not touch the published file; nothing in `archive/` is ever overwritten.
+- **`manifest.v2.tsv`** records, per map, the source files a bake was built from (every
+  multipart segment included), the tools, the workshop id and container. A tool change
+  rebuilds; unchanged maps are still skipped. The old `manifest.tsv` and the three-column
+  `bakes-history.tsv` are left exactly as they were.
+- **The plugin loads a bake only while its sources are unchanged** (`RequireVerifiedBakes`,
+  default true). Changed map and no successful rebake, no manifest row, ambiguous name:
+  `[geo] bake for '<map>' NOT TRUSTED: <why> — geo gate inactive this map`, and the detector
+  runs spotted-only, as it always has without a bake. No threshold changed.
+- **Duplicate map names** no longer resolve to whichever container `find` listed last.
+  Identical copies bake from the first in sorted order; differing copies are `AMBIGUOUS` until
+  pinned in `map-sources.tsv`. `--index` prints the table.
+- **Failures say what failed**: `unsupported-format`, `no-physics-glb`, `name-mismatch`
+  (physics exists under another map name), `invalid-output`, …; scenes with no world physics
+  at all are listed in their own section. Full tool output per map in `logs/`.
+
+Verified here: the pinned downloads and hashes, VRF 21.2 running on Linux x64, indexing,
+classification and the staging path with the real tools on synthetic VPKs, and the script's
+behaviour against stand-in tools (`tests/bake-maps.test.sh`, 55 checks). **Not verified here:
+a real map baking with VRF 21.2 on Linux** — no game data in the build environment; the
+Windows result (de_toscan_d, 66,646 triangles) is the only successful bake so far. See
+[docs/visibility-oracle.md](docs/visibility-oracle.md) for upgrade order and rollback.
+
+Config schema v32 (`RequireVerifiedBakes`). 166 tests.
+
 ## v0.9.115 — an edge that fires and does nothing must say so (the first live silent-far-hs hit went unenforced)
 
 2026-12-10, de_kaya: C12, a deagle rage silent-aimer, killed the whole enemy team two rounds

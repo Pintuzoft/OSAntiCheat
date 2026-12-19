@@ -71,11 +71,57 @@ public class MapBakeServiceTests
         var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
         var service = new MapBakeService();
         var log = new List<string>();
-        service.LoadFor("test_map", dir, log.Add);
+        service.LoadFor("test_map", dir, log.Add, requireVerified: false);
         var bake = WaitForLoad(service);
         Assert.NotNull(bake);
         Assert.Equal("test_map", bake!.MapName);
-        Assert.Contains(log, line => line.Contains("geo gate active"));
+        Assert.Contains(log, line => line.Contains("geo gate active") && line.Contains("unverified"));
+    }
+
+    private static void WriteManifest(string dir, string status, string sources, string crc = "0x12345678")
+        => File.WriteAllLines(Path.Combine(dir, BakeManifest.FileName),
+        [
+            "#osac-bake-manifest v2",
+            $"test_map\t{status}\t-\t/srv/maps/test_map.vpk\t-\t{sources}\ttools\t{sources}\t{crc}\ttools\t2026-12-19\t/srv/maps/test_map.vpk",
+        ]);
+
+    [Fact]
+    public void VerifiedBake_Loads()
+    {
+        var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        WriteManifest(dir, "ok", "test_map.vpk|500|1700000000");
+        var service = new MapBakeService();
+        var log = new List<string>();
+        service.LoadFor("test_map", dir, line => { lock (log) log.Add(line); }, requireVerified: true,
+            stat: _ => (500, 1700000000));
+        Assert.NotNull(WaitForLoad(service));
+        lock (log) Assert.Contains(log, line => line.Contains("verified: sources unchanged"));
+    }
+
+    [Fact]
+    public void BakeWithoutManifest_IsNotTrustedByDefault()
+    {
+        var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        var service = new MapBakeService();
+        var log = new List<string>();
+        service.LoadFor("test_map", dir, line => { lock (log) log.Add(line); });
+        Assert.Null(WaitForLoad(service, 1000));
+        lock (log) Assert.Contains(log, line => line.Contains("NOT TRUSTED") && line.Contains("geo gate inactive"));
+    }
+
+    [Fact]
+    public void StaleBake_IsNotLoaded()
+    {
+        // The map file was replaced after the bake and the rebake failed: the old .bvh8 is
+        // still on disk (bake-maps.sh never deletes the last valid bake) and must not be used.
+        var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        WriteManifest(dir, "failed", "test_map.vpk|500|1700000000");
+        var service = new MapBakeService();
+        var log = new List<string>();
+        service.LoadFor("test_map", dir, line => { lock (log) log.Add(line); }, requireVerified: true,
+            stat: _ => (777, 1800000000));
+        Assert.Null(WaitForLoad(service, 1000));
+        lock (log) Assert.Contains(log, line => line.Contains("changed since the bake"));
     }
 
     [Fact]
