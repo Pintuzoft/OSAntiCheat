@@ -102,6 +102,52 @@ public class BakeManifestTests
         Assert.Contains("no bake of this map", selection.Reason);
     }
 
+    [Theory]
+    [InlineData("failed", "unsupported-format")]   // tried, never succeeded
+    [InlineData("unbaked", "not-attempted")]       // the run named only the other variant
+    [InlineData("unbaked", "skip-maps.txt")]       // left out on purpose
+    [InlineData("ambiguous", "duplicate-in-identity")]
+    [InlineData("unlisted", "container-not-listed")]
+    public void VariantWithoutABake_StillMakesTheNameShared(string status, string failure)
+    {
+        // Summer baked, winter did not: winter is still a map this name could be, so summer
+        // must not be taken for the only de_island.
+        var rows = Rows(
+            RowLine("workshop/3113300441", "de_island", status, failure, goodSources: "-", goodCrc: "-", bakePath: "-"),
+            RowLine("workshop/3500198546", "de_island"));
+        var selection = BakeManifest.Select(rows, "de_island", NoIds);
+        Assert.Null(selection.Row);
+        Assert.Contains("workshop/3113300441, workshop/3500198546", selection.Reason);
+
+        // Named by the server, the unbaked variant is selected — and has nothing to load.
+        var winter = BakeManifest.Select(rows, "de_island", ["3113300441"]).Row!;
+        Assert.Equal("workshop/3113300441", winter.Identity);
+        Assert.Null(BakeManifest.BakeFile("/bakes", winter));
+        Assert.False(BakeManifest.Verify(winter, Crc, Unchanged).Verified);
+        // The baked variant is unaffected.
+        Assert.Equal("workshop/3500198546", BakeManifest.Select(rows, "de_island", ["3500198546"]).Row?.Identity);
+    }
+
+    [Fact]
+    public void FailedStandardBake_DoesNotMakeTheWorkshopCopyTheOnlyOne()
+    {
+        var rows = Rows(
+            RowLine("standard", "de_nuke", "failed", "vrf-error", goodSources: "-", goodCrc: "-", bakePath: "-"),
+            RowLine("workshop/3253703883", "de_nuke"));
+        Assert.Null(BakeManifest.Select(rows, "de_nuke", NoIds).Row);
+    }
+
+    [Fact]
+    public void VariantWhoseContainerIsGone_NoLongerCounts()
+    {
+        // The winter item was removed from the server: its row stays for the history, but it
+        // cannot be the loaded map any more.
+        var rows = Rows(
+            RowLine("workshop/3113300441", "de_island", "orphan", "not-in-cache"),
+            RowLine("workshop/3500198546", "de_island"));
+        Assert.Equal("workshop/3500198546", BakeManifest.Select(rows, "de_island", NoIds).Row?.Identity);
+    }
+
     [Fact]
     public void SeveralMountedItems_PickTheOneHoldingTheMap()
         => Assert.Equal("workshop/3500198546",
@@ -207,6 +253,7 @@ public class BakeManifestTests
     [Theory]
     [InlineData("ambiguous")]
     [InlineData("orphan")]
+    [InlineData("unbaked")]
     [InlineData("something-new")]
     public void UntrustedStatuses_AreUnverified(string status)
         => Assert.False(BakeManifest.Verify(One(status: status), Crc, Unchanged).Verified);

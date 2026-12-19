@@ -135,6 +135,15 @@ check "tool change rebakes all" has "3 baked, 0 skipped"
 check "changed output kept as archive variant" bash -c "ls '$out/archive/standard' | grep -q '^de_std-0xaaa4\.t[0-9a-f]\{8\}\.bvh8$'"
 check "original archive not overwritten" grep -q "flavour A" "$out/archive/standard/de_std-0xaaa4.bvh8"
 check "map gone from the cache is marked" [ "$(field workshop/3596727280 nuke 3)" = orphan ]
+# a container that is still on disk but no longer lists its maps is not an orphan
+vpk "$ws/905/905.vpk" "de_gone 9991"
+run --all
+echo "not a vpk any more" > "$ws/905/905.vpk"
+run --all
+check "container present but unreadable stays a variant" [ "$(field workshop/905 de_gone 3)" = unlisted ]
+rm -r "$ws/905"
+run --all
+check "container removed becomes an orphan" [ "$(field workshop/905 de_gone 3)" = orphan ]
 
 # --- one map name, several identities: every one is baked, each in its own place -------------
 vpk "$root/game/csgo/maps/de_nuke.vpk" "de_nuke 1111"
@@ -156,6 +165,32 @@ run --index
 check "index lists identities" has "^workshop/3113300441	de_island	"
 check "index names shared map names" has "# de_island exists as: workshop/3113300441 workshop/3500198546"
 check "index names game and workshop copies" has "# de_nuke exists as: standard workshop/3253703883"
+
+# --- a variant that fails, is skipped or was never attempted still makes the name a shared one --
+vpk "$ws/3500198546/3500198546_dir.vpk" "de_island 4445 fail:kv3"
+vpk "$root/game/csgo/maps/de_fresh.vpk" "de_fresh 7771"
+vpk "$ws/901/901.vpk" "de_fresh 7772 fail:kv3"
+vpk "$root/game/csgo/maps/de_part.vpk" "de_part 7781"
+vpk "$ws/902/902.vpk" "de_part 7782"
+echo "workshop/902/de_part" > "$out/skip-maps.txt"
+run --all
+check "variant that never baked has a row" [ "$(field workshop/901 de_fresh 3)" = failed ]
+check "variant that never baked has no bake path" [ "$(field workshop/901 de_fresh 13)" = "-" ]
+check "its sibling baked" [ "$(field standard de_fresh 3)" = ok ]
+check "skipped variant has a row" [ "$(field workshop/902 de_part 3)" = unbaked ]
+check "skipped variant says why" [ "$(field workshop/902 de_part 4)" = skip-maps.txt ]
+check "failed rebake keeps the variant's row and bake" [ "$(field workshop/3500198546 de_island 13)" = "workshop/3500198546/de_island.bvh8" ]
+check "name still has two identities" [ "$(awk -F'\t' '$2 == "de_island" && $3 != "orphan"' "$out/bake-manifest.tsv" | wc -l)" = 2 ]
+rm "$out/skip-maps.txt" "$root/game/csgo/maps/de_fresh.vpk" "$ws/901/901.vpk" "$root/game/csgo/maps/de_part.vpk" "$ws/902/902.vpk"
+vpk "$ws/3500198546/3500198546_dir.vpk" "de_island 4444"
+# a run that names one variant only, into an empty bakes folder
+out_single="$work/bakes-single"; keep_out=$out; out=$out_single
+run workshop/3113300441/de_island
+check "one variant named: it bakes" has "1 baked"
+check "one variant named: the other still has a row" [ "$(field workshop/3500198546 de_island 3)" = unbaked ]
+check "one variant named: the other says not attempted" [ "$(field workshop/3500198546 de_island 4)" = not-attempted ]
+out=$keep_out
+run --all
 
 # --- a workshop item with several maps --------------------------------------------------------
 vpk "$ws/777/777_dir.vpk" "de_one 5551" "de_two 5552"

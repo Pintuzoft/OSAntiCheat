@@ -50,8 +50,9 @@ public sealed class MapBakeService
                     identity = $"{row.Identity}: {selection.Reason}";
                     if (BakeManifest.BakeFile(bakesDir, row) is not { } file)
                     {
-                        log($"bake for '{mapName}' not used: {row.Identity} has no published bake" +
-                            (row.Status == "failed" ? $" (last attempt failed: {row.Failure})" : "") +
+                        log($"bake for '{mapName}' not used: {row.Identity} ({selection.Reason}) has no published bake" +
+                            (row.Status == "failed" ? $" (last attempt failed: {row.Failure})"
+                                : row.Status == "unbaked" ? $" ({row.Failure})" : "") +
                             " — geo gate inactive this map");
                         return;
                     }

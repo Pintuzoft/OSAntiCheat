@@ -118,6 +118,13 @@ same value a SourceTV demo header records as `addons` — and logs it
 | nothing | exactly one identity | that one |
 | nothing | several identities | none |
 
+Every identity of a name counts as a variant whether or not it has a bake: the manifest
+carries a row for each identity+map in the index, including ones that failed (`failed`), were
+never attempted (`unbaked`, `not-attempted`), are listed in `skip-maps.txt` (`unbaked`), or
+whose container no longer lists its maps (`unlisted`). A variant that failed to bake therefore
+never leaves its sibling looking like the only map of that name. Only an `orphan` — its
+container file is gone from the server — stops counting.
+
 "Nothing reported" means not known, never "standard". Several mounted addons are matched
 against the map name, not taken in order. Whenever no bake is chosen the log says why —
 `[geo] bake for 'de_island' not used: the map name exists as workshop/3113300441,

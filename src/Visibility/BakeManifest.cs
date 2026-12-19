@@ -110,7 +110,11 @@ public static class BakeManifest
     public static Selection Select(IReadOnlyList<Row> rows, string mapName, IReadOnlyList<string> activeWorkshopIds,
         bool noAddonMeansStandard = false)
     {
-        var candidates = rows.Where(row => string.Equals(row.Map, mapName, StringComparison.OrdinalIgnoreCase)).ToList();
+        // Every identity the name has on the server counts — baked, failed, never attempted or
+        // skipped alike: a variant without a bake is still a map this name could be. Only an
+        // "orphan" (its container is gone from the server) cannot be the loaded map.
+        var candidates = rows.Where(row => string.Equals(row.Map, mapName, StringComparison.OrdinalIgnoreCase)
+            && row.Status != "orphan").ToList();
         if (candidates.Count == 0)
             return new(null, "the map has no entry in the bake manifest", MapKnown: false);
         string all = string.Join(", ", candidates.Select(row => row.Identity));
@@ -143,11 +147,15 @@ public static class BakeManifest
     public static Verdict Verify(Row row, uint bakeSourceCrc32, FileStat? stat = null)
     {
         stat ??= StatFile;
-        if (row.Status is "ambiguous" or "orphan")
-            return new(false, row.Status == "ambiguous"
-                ? "two containers of this identity hold different maps under the name"
-                : "the map is no longer in the server's map cache");
-        if (row.Status is not ("ok" or "failed"))
+        switch (row.Status)
+        {
+            case "ambiguous": return new(false, "two containers of this identity hold different maps under the name");
+            case "orphan": return new(false, "the map is no longer in the server's map cache");
+            case "unbaked": return new(false, $"this map has not been baked ({row.Failure})");
+            // "unlisted": the container is there but did not list its maps this run. The
+            // published bake is judged like any other, by whether its sources are unchanged.
+        }
+        if (row.Status is not ("ok" or "failed" or "unlisted"))
             return new(false, $"unknown manifest status '{row.Status}'");
         if (row.GoodSources == "-" || row.GoodContainer == "-" || row.GoodCrc == "-")
             return new(false, row.Status == "failed"

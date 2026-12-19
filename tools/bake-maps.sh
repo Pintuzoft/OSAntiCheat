@@ -392,6 +392,7 @@ for key in "${keys[@]:-}"; do
     identity=${key%%|*}; map=${key#*|}; name="$identity/$map"
     if [ -n "${skip[$map]:-}" ] || [ -n "${skip[$name]:-}" ]; then
         excluded+=("$name")
+        [ "${g_crc[$key]:--}" = "-" ] && { m_status[$key]="unbaked"; m_class[$key]="skip-maps.txt"; }
         continue
     fi
     resolve_container "$key"; rc=$?
@@ -486,13 +487,33 @@ for key in "${keys[@]:-}"; do
     ok=$((ok + 1))
 done
 
-# A full run knows the whole cache: an identity+map that is no longer in it keeps its files and
-# its history but is marked, so nothing treats its bake as describing a map on disk.
-if [ "$bake_all" = 1 ]; then
-    for key in "${!m_status[@]}"; do
-        [ -n "${candidates[$key]:-}" ] || { m_status[$key]="orphan"; m_class[$key]="not-in-cache"; }
-    done
-fi
+# The manifest is also how the plugin learns which identities a map name has, so every
+# identity+map in the index gets a row whether or not it was baked: a variant that failed, was
+# never attempted, or is listed in skip-maps.txt still makes its name a shared one. Without
+# this, the one variant that did bake would look like the only map of that name.
+for key in "${!candidates[@]}"; do
+    [ -n "${m_status[$key]:-}" ] && [ "${m_status[$key]}" != "orphan" ] && [ "${m_status[$key]}" != "unlisted" ] && continue
+    map=${key#*|}
+    if [ -n "${skip[$map]:-}" ] || [ -n "${skip[${key%%|*}/$map]:-}" ]; then
+        m_status[$key]="unbaked"; m_class[$key]="skip-maps.txt"
+    else
+        m_status[$key]="unbaked"; m_class[$key]="not-attempted"
+    fi
+done
+# A row whose identity+map is no longer in the index: if its container file is gone, the map
+# left the server ("orphan" — it keeps its files and history, and no longer counts as a
+# variant of the name). If the container is still there and merely did not list, the map may
+# well still be loadable: it stays a variant ("unlisted"), and nothing is assumed.
+for key in "${!m_status[@]}"; do
+    [ -n "${candidates[$key]:-}" ] && continue
+    container=${g_container[$key]:-${m_container[$key]:--}}
+    [ "$container" = "-" ] && container=${m_container[$key]:--}
+    if [ "$container" != "-" ] && [ -f "$container" ]; then
+        m_status[$key]="unlisted"; m_class[$key]="container-not-listed"
+    else
+        m_status[$key]="orphan"; m_class[$key]="not-in-cache"
+    fi
+done
 write_manifest
 rm -rf "${staging:?}"/*
 
