@@ -16,20 +16,20 @@ namespace OSMapProbe;
 /// set — and it is independent of OSAntiCheat: its own plugin folder, no config, no bakes.
 ///
 /// Every line is prefixed <c>[mapprobe]</c> with a running number, the wall clock to the
-/// millisecond, the engine time and the server tick, so the order of events can be read off
+/// millisecond and the seconds since the plugin loaded, so the order of events can be read off
 /// the log. Grep for <c>[mapprobe]</c>; the lines that answer the question start with
 /// <c>VERDICT</c>.
 /// </summary>
 public sealed class MapIdentityProbe : BasePlugin
 {
     public override string ModuleName => "OSMapProbe";
-    public override string ModuleVersion => "0.1.0";
+    public override string ModuleVersion => "0.1.1";
     public override string ModuleAuthor => "DreamHealer";
     public override string ModuleDescription => "Logs how the loaded map can be identified (read-only diagnostics)";
 
-    /// <summary>Set to 0 to stop the probe from running `status` once per map (15 s after map start).</summary>
+    /// <summary>Set to 1 to have the probe run `status` once per map (15 s after map start). Off by default.</summary>
     public FakeConVar<bool> RunStatus { get; } = new("mapprobe_run_status",
-        "Run the built-in `status` command once per map so its spawngroup lines land in the console log", true);
+        "Run the built-in `status` command once per map so its spawngroup lines land in the console log", false);
 
     private static readonly string[] ConVarNames =
     [
@@ -40,6 +40,7 @@ public sealed class MapIdentityProbe : BasePlugin
     private static readonly string[] WatchedCommands =
         ["host_workshop_map", "host_workshop_collection", "ds_workshop_changelevel", "changelevel", "map"];
 
+    private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     private int _line;
     private int _spawnEventsTotal;       // server_spawn deliveries since the plugin loaded
     private int _spawnEventsThisMap;     // ... since the last map start
@@ -216,10 +217,13 @@ public sealed class MapIdentityProbe : BasePlugin
 
     private void Say(string text)
     {
-        string engine = Try(() => Server.EngineTime.ToString("F3", CultureInfo.InvariantCulture));
-        string tick = Try(() => Server.TickCount.ToString(CultureInfo.InvariantCulture));
-        Logger.LogInformation("[mapprobe] #{Line:D4} {Clock} engine={Engine} tick={Tick} | {Text}",
-            ++_line, DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture), engine, tick, text);
+        // No engine reads here. Server.TickCount dereferences the engine's global variables
+        // without a null check, and they are gone between OnMapEnd and the next map: v0.1.0
+        // read the tick for every line and took the server down on its first map change.
+        // The running number and the process clock give the order just as well.
+        Logger.LogInformation("[mapprobe] #{Line:D4} {Clock} up={Up} | {Text}",
+            ++_line, DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture),
+            _clock.Elapsed.TotalSeconds.ToString("F3", CultureInfo.InvariantCulture), text);
     }
 
     /// <summary>Every public property of the event with its value, so no field is missed.</summary>
