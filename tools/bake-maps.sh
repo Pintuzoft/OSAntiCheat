@@ -199,13 +199,23 @@ sources_fp() {
     echo "${out%;}"
 }
 
-# What the container holds for this map, by the VPK directory's own CRCs — equal strings
-# mean byte-identical map data. Empty when it cannot be read (then nothing is assumed equal).
+# What the container holds for this map: the CRC the VPK directory records for the map's
+# world physics. A workshop container nests the map as maps/<map>.vpk, so that inner VPK is
+# extracted and read the same way — a nested copy and a loose copy of the same map compare
+# equal. Empty when it cannot be read (then nothing is assumed equal).
 content_id() {
-    local container=$1 map=$2
-    { "$vrf" -i "$container" --vpk_list -f "maps/$map.vpk" 2>/dev/null
-      "$vrf" -i "$container" --vpk_list -f "maps/$map/world_physics.vmdl_c" 2>/dev/null
-    } | grep ' CRC:' | sort | tr '\n' ' '
+    local container=$1 map=$2 tmp id
+    id=$("$vrf" -i "$container" --vpk_list -f "maps/$map/world_physics.vmdl_c" 2>/dev/null \
+        | grep ' CRC:' | sed 's/.* CRC:\([^ ]*\).*/\1/' | head -1)
+    if [ -z "$id" ]; then
+        tmp=$(mktemp -d "$output_dir/.probe.XXXXXX") || return
+        if "$vrf" -i "$container" -f "maps/$map.vpk" -o "$tmp/" >/dev/null 2>&1 && [ -f "$tmp/maps/$map.vpk" ]; then
+            id=$("$vrf" -i "$tmp/maps/$map.vpk" --vpk_list -f "maps/$map/world_physics.vmdl_c" 2>/dev/null \
+                | grep ' CRC:' | sed 's/.* CRC:\([^ ]*\).*/\1/' | head -1)
+        fi
+        rm -rf "$tmp"
+    fi
+    echo "$id"
 }
 
 declare -A pin

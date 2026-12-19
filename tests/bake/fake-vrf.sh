@@ -13,8 +13,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ "$mode" = list ] || exit 0
-map=$(basename "$filter" .vpk)
-case $filter in maps/*.vpk) ;; *) exit 0 ;; esac
+case $filter in maps/*/world_physics.vmdl_c) ;; *) exit 0 ;; esac
+map=$(basename "$(dirname "$filter")")
 line=$(tail -n +2 "$in" | grep "^$map " | head -1)
 [ -n "$line" ] || exit 0
 set -- $line
