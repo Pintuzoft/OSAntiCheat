@@ -102,7 +102,8 @@ as `AMBIGUOUS` and nothing is published until `<bakes>/map-sources.tsv` settles 
 `<map><TAB><choice>`: a workshop id, a container path, or the word `workshop` or `game` (the
 copy under the Steam workshop tree, or the game's own). The map `*` sets the default for every
 name without its own line — `*<TAB>workshop` on a server that runs workshop maps, where the
-game's own `de_nuke` sits beside a workshop `de_nuke`. Two servers that run different versions
+game's own `de_nuke` sits beside a workshop `de_nuke`. The choice `skip` leaves a name out of the run on purpose (a stub scene that lists as a map)
+and names it in every summary. Two servers that run different versions
 of one map name need separate bakes directories (`BakesDir`), each with its own file. `--index` prints the whole map → container
 table without baking anything.
 
