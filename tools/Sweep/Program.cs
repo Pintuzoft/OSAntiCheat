@@ -31,8 +31,8 @@ if (args.Length < 1)
 // player-session ranked, cheaters marked. This is the population view: ranking first inside
 // your own match means nothing if legit players elsewhere score higher.
 //
-// --bakes <dir>  => load CS2FOW .bvh8 bakes (named <map>.bvh8, map taken from the demo
-// filename) and trace, per observation, whether EVERY sampled point on the enemy body was
+// --bakes <dir>  => load CS2FOW .bvh8 bakes (standard/ and workshop/<id>/ folders, or flat
+// <map>.bvh8; map name and workshop item are read from the demo header) and trace, per observation, whether EVERY sampled point on the enemy body was
 // occluded by static geometry. --eval then reports each session twice: the spotted-only
 // baseline and a geometry-gated variant where only provably-occluded targets count.
 // Demos without a bake run baseline-only and are excluded from the geo arm.
@@ -318,23 +318,25 @@ static async Task<Case> LoadCase(string demoPath, ulong cheaterId, string? bakes
 {
     Console.WriteLine($"Parsing {Path.GetFileName(demoPath)} once into a trace...");
 
-    // Map name sits between the timestamp and the extension: YYYYMMDD-HHMMSS-<map>.dem[.gz]
+    // Which map this is comes from the demo's own header — map name plus the workshop item it
+    // was played from — not from the file name: two workshop items can share a map name.
     Bvh8Map? bake = null;
     if (bakesDir is not null)
     {
         var parts = Path.GetFileName(demoPath).Split('-', 3);
-        var mapName = parts.Length == 3
+        var identity = DemoMapIdentity.TryRead(demoPath);
+        var mapName = identity?.MapName ?? (parts.Length == 3
             ? parts[2].Replace(".dem.gz", "").Replace(".dem", "")
-            : "?";
-        var bakePath = Path.Combine(bakesDir, mapName + ".bvh8");
-        if (File.Exists(bakePath))
+            : "?");
+        var bakePath = BakeManifest.FindForDemo(bakesDir, mapName, identity?.WorkshopIds ?? [], out string note);
+        if (bakePath is not null)
         {
             bake = Bvh8Format.Load(bakePath);
-            Console.WriteLine($"  bake: {mapName}.bvh8 ({bake.TriangleCount:N0} triangles, source crc 0x{bake.SourceCrc32:x8})");
+            Console.WriteLine($"  bake: {mapName} [{note}] ({bake.TriangleCount:N0} triangles, source crc 0x{bake.SourceCrc32:x8})");
         }
         else
         {
-            Console.WriteLine($"  bake: {mapName}.bvh8 NOT FOUND — baseline arm only");
+            Console.WriteLine($"  bake: {mapName} NOT USED ({note}) — baseline arm only");
         }
     }
 

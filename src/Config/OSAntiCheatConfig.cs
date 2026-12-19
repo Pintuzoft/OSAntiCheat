@@ -507,18 +507,21 @@ public sealed class OSAntiCheatConfig : BasePluginConfig
     [JsonPropertyName("WallhackGeoGate")]
     public bool WallhackGeoGate { get; set; } = true;
 
-    /// <summary>Directory holding <c>&lt;map&gt;.bvh8</c> bakes. Relative paths resolve against the
-    /// plugin module directory; empty disables bake loading entirely.</summary>
+    /// <summary>Directory holding the bakes: <c>standard/&lt;map&gt;.bvh8</c>,
+    /// <c>workshop/&lt;id&gt;/&lt;map&gt;.bvh8</c> and <c>bake-manifest.tsv</c>, as <c>bake-maps.sh</c>
+    /// writes them. Relative paths resolve against the plugin module directory; empty disables
+    /// bake loading entirely.</summary>
     [JsonPropertyName("BakesDir")]
     public string BakesDir { get; set; } = "../../bakes";
 
-    /// <summary>Use a bake only when <c>manifest.v2.tsv</c> in <see cref="BakesDir"/> (written by
+    /// <summary>Use a bake only when <c>bake-manifest.tsv</c> in <see cref="BakesDir"/> (written by
     /// <c>bake-maps.sh</c>) shows that the map files it was built from are unchanged. A failed
     /// rebake leaves the previous bake on disk, and without this check the gate would keep
     /// judging occlusion against walls from the map's previous version. Unverifiable = the
     /// geo gate is inactive for that map (spotted-only behaviour, as with no bake). Set false
-    /// only when bakes are placed by hand (e.g. downloaded from CS2FOW's releases) and kept
-    /// current by other means.</summary>
+    /// only when bakes are placed by hand as flat <c>&lt;map&gt;.bvh8</c> files (e.g. downloaded
+    /// from CS2FOW's releases) and kept current by other means. Which bake belongs to the loaded
+    /// map is decided from the manifest either way: an ambiguous map name never gets a bake.</summary>
     [JsonPropertyName("RequireVerifiedBakes")]
     public bool RequireVerifiedBakes { get; set; } = true;
 

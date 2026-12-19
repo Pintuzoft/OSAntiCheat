@@ -13,8 +13,9 @@ de_mirage, de_cache and two dozen workshop maps. Nearly all of them carried the 
 (`Unknown KVType ... 26 (0x1A)`, confirmed on Windows), and VRF 19.2 exits 0 after a decode
 exception (reproduced here with an unreadable resource), so the baker sees a clean run with no
 output. VRF 21.2 reads the format, and exits non-zero when it cannot read something, which the
-baker then prints. Five of the thirty fail without that line (`nuke` and four sky/xmas scenes
-by name); their cause is not identified yet and the new failure classes are there to say.
+baker then prints. Five of the thirty fail without that line: one is a 33 KB stub scene inside
+a workshop item, one a sky scene with no world physics, three are still to be classed by the
+first full run.
 
 The failures were the visible half. The script baked straight into `<map>.bvh8` and kept the
 old file when a rebake failed, and the plugin checked a bake's map name and nothing else. A
@@ -25,35 +26,58 @@ would drop, applies the silent-enemy boost on geometry that may no longer exist,
 `[geo: occluded+team-unseen]` on a claim nobody checked. In the live log `wallhack.track` is
 shadowed throughout: 694 geo-tagged signals, none in any of the 53 alerts.
 
+And a map name turned out not to be a map. The server's cache holds seven names twice:
+the game's own `de_nuke`, `de_train`, `de_cache`, `de_cbble`, `de_eldorado` and
+`de_ancient_night` each beside a workshop item of the same name with different world physics,
+and `de_island` in two workshop items — a winter and a summer map. One flat `<map>.bvh8` can
+describe only one of them, and the old script took whichever `find` listed last.
+
 - **VRF is pinned on its own (21.2), CS2FOW stays at 0.3.1.** Both downloads are
   SHA256-verified, both binaries hash-checked every run; a failed or mismatching download
   aborts and the bundled VRF is never a fallback. `--vrf` / `VRF_CLI` overrides explicitly.
+- **Bakes are kept per map identity**: `standard/<map>.bvh8` and
+  `workshop/<workshop id>/<map>.bvh8`, the archive and its era index in the same structure,
+  each with its source CRC32. A workshop item with several maps gets one file per map.
 - **Bakes are staged, validated, then published.** `--inspect-bvh8` must accept the file, the
   map name must match, and it must hold triangles before it replaces anything. A failed bake
   does not touch the published file; nothing in `archive/` is ever overwritten.
-- **`manifest.v2.tsv`** records, per map, the source files a bake was built from (every
-  multipart segment included), the tools, the workshop id and container. A tool change
-  rebuilds; unchanged maps are still skipped. The old `manifest.tsv` and the three-column
-  `bakes-history.tsv` are left exactly as they were.
-- **The plugin loads a bake only while its sources are unchanged** (`RequireVerifiedBakes`,
-  default true). Changed map and no successful rebake, no manifest row, ambiguous name:
-  `[geo] bake for '<map>' NOT TRUSTED: <why> — geo gate inactive this map`, and the detector
-  runs spotted-only, as it always has without a bake. No threshold changed.
-- **Duplicate map names** no longer resolve to whichever container `find` listed last.
-  Identical copies bake from the first in sorted order; differing copies are `AMBIGUOUS` until
-  pinned in `map-sources.tsv`. `--index` prints the table.
+- **`bake-manifest.tsv`** records, per identity and map, the source files a bake was built
+  from (every multipart segment included), its CRC, the tools and the container. A tool
+  change rebuilds; unchanged maps are still skipped.
+- **The plugin picks the bake of the map that is loaded.** It reads the mounted workshop item
+  from the engine's `server_spawn` event and matches it against the manifest by workshop id
+  and map name. A name that exists under several identities with no item reported gets no
+  bake; a reported item without a bake does not borrow another identity's. Either way the
+  log says why and the detector runs spotted-only.
+- **…and only while its sources are unchanged** (`RequireVerifiedBakes`, default true):
+  `[geo] bake for '<map>' NOT TRUSTED: <why> — geo gate inactive this map`. No threshold
+  changed.
+- **Recorded demos name their map too.** `CDemoFileHeader.addons` carries the workshop item
+  (checked on six archive demos; a 2026-09-20 `de_island` is item 3500198546, the summer
+  map). `DemoMapIdentity` reads it and `tools/Sweep --bakes` selects the bake from it.
 - **Failures say what failed**: `unsupported-format`, `no-physics-glb`, `name-mismatch`
   (physics exists under another map name), `invalid-output`, …; scenes with no world physics
-  at all are listed in their own section. Full tool output per map in `logs/`.
+  at all are listed in their own section; `skip-maps.txt` leaves a named stub out on purpose.
+- **`osac-visoracle compare`** measures whether two bakes are the same geometry and give the
+  same verdicts.
 
-Verified here: the pinned downloads and hashes, VRF 21.2 running on Linux x64, indexing,
-classification and the staging path with the real tools on synthetic VPKs, and the script's
-behaviour against stand-in tools (`tests/bake-maps.test.sh`, 55 checks). **Not verified here:
-a real map baking with VRF 21.2 on Linux** — no game data in the build environment; the
-Windows result (de_toscan_d, 66,646 triangles) is the only successful bake so far. See
-[docs/visibility-oracle.md](docs/visibility-oracle.md) for upgrade order and rollback.
+Measured before release. Real bakes with VRF 21.2 on the production host: `de_toscan_d`
+(66,646 triangles, source CRC identical to the Windows bake), `de_inferno`, `de_mirage`,
+`de_ali_d`. VRF 19.2 against 21.2 on three unchanged maps (`de_zoo`, `de_nache`, `de_thera`,
+949,275 triangles): every triangle pairs with a counterpart within 0.003 u except nine
+degenerate slivers (0.01 u² in total); of 3,000,000 identical sight lines ten differ, five in
+each direction, all starting exactly on a surface where either bake flips under a 0.05 u nudge.
 
-Config schema v32 (`RequireVerifiedBakes`). 166 tests.
+Existing installations keep everything they have — flat bakes, `manifest.tsv`, the flat
+archive and the three-column `bakes-history.tsv` are never rewritten — and the cron line and
+`BakesDir` do not change. The first run bakes every map once into the new layout. **Not
+verified: that `server_spawn` reports the workshop item on a live server** — the event exists
+in the API and the same value is in every demo header, but it has not been observed live; the
+plugin logs it at each map start, and until it is seen the seven shared names simply run
+without a bake. See [docs/visibility-oracle.md](docs/visibility-oracle.md) for upgrade order
+and rollback.
+
+Config schema v32 (`RequireVerifiedBakes`). 200 tests, 77 script checks.
 
 ## v0.9.115 — an edge that fires and does nothing must say so (the first live silent-far-hs hit went unenforced)
 

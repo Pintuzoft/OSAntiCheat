@@ -49,64 +49,91 @@ public class BodyOcclusionTests
 
 public class MapBakeServiceTests
 {
-    private static string WriteBake(string directory)
+    private static string NewDir() =>
+        Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName())).FullName;
+
+    /// <summary>Writes the synthetic test_map bake at <paramref name="relative"/> under the directory.</summary>
+    private static void WriteBake(string dir, string relative)
     {
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "test_map.bvh8");
+        var path = Path.Combine(dir, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllBytes(path, Bvh8Format.Serialize(TestMaps.BuildMap(TestMaps.WallAtXZero)));
-        return directory;
     }
 
-    private static Bvh8Map? WaitForLoad(MapBakeService service, int timeoutMs = 5000)
+    private static string Row(string identity, string status = "ok", string sources = "test_map.vpk|500|1700000000") =>
+        $"{identity}\ttest_map\t{status}\t-\t/srv/maps/test_map.vpk\t{sources}\ttools\t{sources}\t0x12345678\ttools\t2026-12-19\t/srv/maps/test_map.vpk\t{identity}/test_map.bvh8";
+
+    private static void WriteManifest(string dir, params string[] rows)
+        => File.WriteAllLines(Path.Combine(dir, BakeManifest.FileName), new[] { "#osac-bake-manifest v3" }.Concat(rows));
+
+    private static readonly BakeManifest.FileStat Unchanged = _ => (500, 1700000000);
+
+    private static (Bvh8Map? Bake, List<string> Log) Load(string dir, bool requireVerified = true,
+        string[]? workshopIds = null, BakeManifest.FileStat? stat = null, string map = "test_map")
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (service.Current is null && DateTime.UtcNow < deadline)
+        var service = new MapBakeService();
+        var log = new List<string>();
+        service.LoadFor(map, dir, line => { lock (log) log.Add(line); }, requireVerified, workshopIds, stat ?? Unchanged);
+        var deadline = DateTime.UtcNow.AddMilliseconds(5000);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (log) if (log.Count > 0) break;
             Thread.Sleep(10);
-        return service.Current;
+        }
+        lock (log) return (service.Current, log.ToList());
     }
 
     [Fact]
-    public void LoadsMatchingBake()
+    public void VerifiedStandardBake_Loads()
     {
-        var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
-        var service = new MapBakeService();
-        var log = new List<string>();
-        service.LoadFor("test_map", dir, log.Add, requireVerified: false);
-        var bake = WaitForLoad(service);
+        var dir = NewDir();
+        WriteBake(dir, "standard/test_map.bvh8");
+        WriteManifest(dir, Row("standard"));
+        var (bake, log) = Load(dir);
         Assert.NotNull(bake);
-        Assert.Equal("test_map", bake!.MapName);
-        Assert.Contains(log, line => line.Contains("geo gate active") && line.Contains("unverified"));
-    }
-
-    private static void WriteManifest(string dir, string status, string sources, string crc = "0x12345678")
-        => File.WriteAllLines(Path.Combine(dir, BakeManifest.FileName),
-        [
-            "#osac-bake-manifest v2",
-            $"test_map\t{status}\t-\t/srv/maps/test_map.vpk\t-\t{sources}\ttools\t{sources}\t{crc}\ttools\t2026-12-19\t/srv/maps/test_map.vpk",
-        ]);
-
-    [Fact]
-    public void VerifiedBake_Loads()
-    {
-        var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
-        WriteManifest(dir, "ok", "test_map.vpk|500|1700000000");
-        var service = new MapBakeService();
-        var log = new List<string>();
-        service.LoadFor("test_map", dir, line => { lock (log) log.Add(line); }, requireVerified: true,
-            stat: _ => (500, 1700000000));
-        Assert.NotNull(WaitForLoad(service));
-        lock (log) Assert.Contains(log, line => line.Contains("verified: sources unchanged"));
+        Assert.Contains(log, line => line.Contains("geo gate active") && line.Contains("standard")
+            && line.Contains("verified: sources unchanged"));
     }
 
     [Fact]
-    public void BakeWithoutManifest_IsNotTrustedByDefault()
+    public void WorkshopVariant_IsChosenByTheActiveItem()
     {
-        var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
-        var service = new MapBakeService();
-        var log = new List<string>();
-        service.LoadFor("test_map", dir, line => { lock (log) log.Add(line); });
-        Assert.Null(WaitForLoad(service, 1000));
-        lock (log) Assert.Contains(log, line => line.Contains("NOT TRUSTED") && line.Contains("geo gate inactive"));
+        // Two workshop items ship a map under the same name (summer and winter); each has its
+        // own bake file and the active item decides which one is loaded.
+        var dir = NewDir();
+        WriteBake(dir, "workshop/3500198546/test_map.bvh8");
+        WriteManifest(dir, Row("workshop/3113300441"), Row("workshop/3500198546"));
+        var (bake, log) = Load(dir, workshopIds: ["3500198546"]);
+        Assert.NotNull(bake);
+        Assert.Contains(log, line => line.Contains("workshop/3500198546") && line.Contains("geo gate active"));
+    }
+
+    [Fact]
+    public void AmbiguousMapName_LeavesTheGateInactiveAndSaysWhy()
+    {
+        var dir = NewDir();
+        WriteBake(dir, "workshop/3113300441/test_map.bvh8");
+        WriteBake(dir, "workshop/3500198546/test_map.bvh8");
+        WriteBake(dir, "test_map.bvh8"); // a flat bake from the old layout must not be picked up either
+        WriteManifest(dir, Row("workshop/3113300441"), Row("workshop/3500198546"));
+        foreach (bool requireVerified in new[] { true, false })
+        {
+            var (bake, log) = Load(dir, requireVerified);
+            Assert.Null(bake);
+            Assert.Contains(log, line => line.Contains("workshop/3113300441, workshop/3500198546")
+                && line.Contains("did not report") && line.Contains("geo gate inactive"));
+        }
+    }
+
+    [Fact]
+    public void ActiveItemWithoutABake_DoesNotUseTheStandardBake()
+    {
+        var dir = NewDir();
+        WriteBake(dir, "standard/test_map.bvh8");
+        WriteManifest(dir, Row("standard"));
+        var (bake, log) = Load(dir, workshopIds: ["999"]);
+        Assert.Null(bake);
+        Assert.Contains(log, line => line.Contains("999") && line.Contains("geo gate inactive"));
     }
 
     [Fact]
@@ -114,36 +141,52 @@ public class MapBakeServiceTests
     {
         // The map file was replaced after the bake and the rebake failed: the old .bvh8 is
         // still on disk (bake-maps.sh never deletes the last valid bake) and must not be used.
-        var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
-        WriteManifest(dir, "failed", "test_map.vpk|500|1700000000");
-        var service = new MapBakeService();
-        var log = new List<string>();
-        service.LoadFor("test_map", dir, line => { lock (log) log.Add(line); }, requireVerified: true,
-            stat: _ => (777, 1800000000));
-        Assert.Null(WaitForLoad(service, 1000));
-        lock (log) Assert.Contains(log, line => line.Contains("changed since the bake"));
+        var dir = NewDir();
+        WriteBake(dir, "standard/test_map.bvh8");
+        WriteManifest(dir, Row("standard", status: "failed"));
+        var (bake, log) = Load(dir, stat: _ => (777, 1800000000));
+        Assert.Null(bake);
+        Assert.Contains(log, line => line.Contains("NOT TRUSTED") && line.Contains("changed since the bake"));
+    }
+
+    [Fact]
+    public void LegacyFlatBakeWithoutManifest_IsNotTrustedByDefault()
+    {
+        // An installation upgraded from the flat layout, before the new bake script has run.
+        var dir = NewDir();
+        WriteBake(dir, "test_map.bvh8");
+        var (bake, log) = Load(dir);
+        Assert.Null(bake);
+        Assert.Contains(log, line => line.Contains("NOT TRUSTED") && line.Contains("no bake-manifest.tsv"));
+    }
+
+    [Fact]
+    public void LegacyFlatBake_LoadsWhenVerificationIsOff()
+    {
+        // Hand-placed bakes (e.g. downloaded from CS2FOW's releases): no manifest at all.
+        var dir = NewDir();
+        WriteBake(dir, "test_map.bvh8");
+        var (bake, log) = Load(dir, requireVerified: false);
+        Assert.NotNull(bake);
+        Assert.Contains(log, line => line.Contains("geo gate active") && line.Contains("unverified"));
     }
 
     [Fact]
     public void MissingBake_StaysNullAndLogs()
     {
-        var service = new MapBakeService();
-        var log = new List<string>();
-        service.LoadFor("no_such_map", Path.GetTempPath(), line => { lock (log) log.Add(line); });
-        Assert.Null(WaitForLoad(service, 2000));
-        lock (log) Assert.Contains(log, line => line.Contains("bake missing"));
+        var (bake, log) = Load(NewDir(), requireVerified: false, map: "no_such_map");
+        Assert.Null(bake);
+        Assert.Contains(log, line => line.Contains("bake missing"));
     }
 
     [Fact]
     public void MapNameMismatch_IsRejected()
     {
-        var dir = WriteBake(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
         // A bake whose embedded map name differs from the requested map must not activate.
-        File.Move(Path.Combine(dir, "test_map.bvh8"), Path.Combine(dir, "other_map.bvh8"));
-        var service = new MapBakeService();
-        var log = new List<string>();
-        service.LoadFor("other_map", dir, line => { lock (log) log.Add(line); });
-        Assert.Null(WaitForLoad(service, 2000));
-        lock (log) Assert.Contains(log, line => line.Contains("not 'other_map'"));
+        var dir = NewDir();
+        WriteBake(dir, "other_map.bvh8");
+        var (bake, log) = Load(dir, requireVerified: false, map: "other_map");
+        Assert.Null(bake);
+        Assert.Contains(log, line => line.Contains("not 'other_map'"));
     }
 }

@@ -3,7 +3,8 @@
 # reliable source for workshop maps (some, like de_nache, are delisted from Workshop).
 # Run ON the game server (linux x86-64 with AVX).
 #
-# usage: bake-maps.sh <server-root> <output-dir> <map>... [options]
+# usage: bake-maps.sh <server-root> <output-dir> <map>... [options]   # <map>, standard/<map>
+#                                                                     # or workshop/<id>/<map>
 #        bake-maps.sh <server-root> <output-dir> --all [options]     # every map in the cache
 #        bake-maps.sh <server-root> <output-dir> --index             # list maps/containers, bake nothing
 #   options: --force            rebake even when nothing changed
@@ -22,28 +23,34 @@
 #   VRF_CLI=<path>     same as --vrf. An override is used as given (its version is printed);
 #                      one older than the pin is refused unless ALLOW_OLD_VRF=1.
 #
-# MAP IDENTITY. Workshop maps are not <map>.vpk files: each workshop item is a numeric
-# container VPK holding maps/<map>.vpk nested inside. Every VPK under the server root is
-# indexed (sorted, so the result is the same every run). A map name found in more than one
-# container is baked only when the copies hold the same world physics or when
-# <output-dir>/map-sources.tsv settles it; otherwise it is reported as "ambiguous" and
-# nothing is published for it. Lines in that file are <map><TAB><choice>, where the choice
-# is a workshop id, a container path, or the word "workshop" or "game" (the copy under the
-# Steam workshop tree, or the game's own). A line for the map "*" is the default for every
-# name without its own line — "*<TAB>workshop" on a server that runs workshop maps.
-# The choice "skip" leaves a map out of the run on purpose (a stub scene that lists as a map);
-# it is named in the summary every run.
+# MAP IDENTITY. A map name alone does not say which map it is: the game ships de_nuke and a
+# workshop item ships another de_nuke; two workshop items ship the summer and the winter
+# de_island under one name. Every bake is therefore kept under the identity of its source:
+#   <output-dir>/standard/<map>.bvh8               a VPK outside the Steam workshop tree
+#   <output-dir>/workshop/<workshop id>/<map>.bvh8 a VPK under .../workshop/content/<app>/<id>/
+# One workshop item may hold several maps; each gets its own file under that id. Every VPK
+# under the server root is indexed in sorted order, so the result is the same every run. Two
+# containers of the SAME identity holding one map name bake only if their world physics is
+# identical; otherwise that identity+map is reported "ambiguous" and nothing is published.
+# <output-dir>/skip-maps.txt lists names to leave out on purpose (one per line, either <map>
+# or <identity>/<map>; a stub scene that lists as a map) — they are named in every summary.
 #
-# INCREMENTAL. <output-dir>/manifest.v2.tsv records, per map, the source files the published
-# bake was built from (container plus every multipart segment: name|size|mtime) and the
-# fingerprint of both tools. A map is rebaked when its sources or either tool changed. The
-# plugin reads the same file to decide whether a bake still describes the map on disk.
+# INCREMENTAL. <output-dir>/bake-manifest.tsv records, per identity and map, the source files
+# the published bake was built from (container plus every multipart segment:
+# name|size|mtime), its source CRC32 and the fingerprint of both tools. A bake is rebuilt
+# when its sources or either tool changed. The plugin reads the same file to find the bake
+# for the map that is actually loaded and to decide whether it still describes the map on disk.
 #
 # PUBLICATION. A bake is written to <output-dir>/.staging, validated with --inspect-bvh8, and
-# only then moved over <map>.bvh8. A failed bake never touches the published file. Every new
-# bake is also copied to <output-dir>/archive/<map>-<crc>.bvh8 and appended to the era
-# indexes there (bakes-history.tsv, unchanged format; bakes-history-v2.tsv adds identity).
-# Nothing in archive/ is ever overwritten or deleted. Per-map tool output: <output-dir>/logs/.
+# only then moved into place. A failed bake never touches the published file. Every new bake
+# is also copied to <output-dir>/archive/<identity>/<map>-<crc>.bvh8 and appended to the era
+# indexes in archive/ (bakes-history.tsv, unchanged three columns; bakes-history-v2.tsv adds
+# the identity, container and tools). Nothing in archive/ is ever overwritten or deleted.
+# Per-bake tool output: <output-dir>/logs/<identity>/<map>.log.
+#
+# UPGRADING. Bakes written by the previous script (<output-dir>/<map>.bvh8, manifest.tsv,
+# archive/<map>-<crc>.bvh8) are left exactly as they are and are no longer updated. The first
+# run of this script bakes every map once into the new layout.
 #
 # archive/ is meant to be shipped to the same host as the demo archive, with CS2FOW's
 # DATA_NOTICE alongside. The game server itself only needs the current bakes.
@@ -62,7 +69,7 @@ VRF_URL=${VRF_MIRROR_URL:-"https://github.com/ValveResourceFormat/ValveResourceF
 VRF_ZIP_SHA256="e097d2d69854fa28d2ae7bd3698de23fc922f64a89037abedb3ed8b34527f8ba"
 VRF_CLI_SHA256="2df075458202b3c557476eb8a193f9262c0605acdd064e0979a0aa8fcde38bdc"
 
-MANIFEST_HEADER="#osac-bake-manifest v2"
+MANIFEST_HEADER="#osac-bake-manifest v3"
 
 die() { echo "bake-maps: $*" >&2; exit 3; }
 
@@ -164,30 +171,28 @@ echo "== tools: cs2fow_baker ${baker_sha:0:16}, VRF CLI $vrf_reported ${vrf_sha:
 # ---- index: which containers hold which map ----------------------------------------------
 # Multipart data segments (pak01_003.vpk etc.) carry no directory, so only *_dir.vpk and
 # single-file VPKs are opened. The list is sorted: same input, same answer, every run.
+
+# "workshop/<id>" for a container under .../workshop/content/<app>/<id>/, else "standard".
+identity_of() {
+    local id
+    id=$(echo "$1" | sed -n 's#.*/workshop/content/[0-9][0-9]*/\([0-9][0-9]*\)/.*#\1#p')
+    if [ -n "$id" ]; then echo "workshop/$id"; else echo "standard"; fi
+}
+
 echo "== indexing VPKs under $server_root"
-declare -A candidates
+declare -A candidates   # "<identity>|<map>" -> newline-separated containers
 unreadable=0
 while IFS= read -r vpk_file; do
     if listing=$("$baker" --list-maps --vpk "$vpk_file" 2>/dev/null); then
+        identity=$(identity_of "$vpk_file")
         while IFS= read -r found; do
-            [ -n "$found" ] && candidates[$found]+="$vpk_file"$'\n'
+            [ -n "$found" ] && candidates["$identity|$found"]+="$vpk_file"$'\n'
         done <<< "$listing"
     else
         unreadable=$((unreadable + 1))
     fi
 done < <(find "$server_root" -name "*.vpk" ! -name "*_[0-9][0-9][0-9].vpk" 2>/dev/null | sort)
 echo "   ${#candidates[@]} maps found in cache ($unreadable VPKs without a readable map directory)"
-
-# Workshop item id from the container path (.../workshop/content/730/<id>/...), or "-".
-workshop_id_of() {
-    local id
-    id=$(echo "$1" | sed -n 's#.*/content/730/\([0-9][0-9]*\)/.*#\1#p')
-    if [ -z "$id" ]; then
-        id=$(basename "$1" .vpk); id=${id%_dir}
-        case $id in ''|*[!0-9]*) id="-" ;; esac
-    fi
-    echo "$id"
-}
 
 # The container plus every multipart segment next to it: "name|size|mtime;..." (sorted).
 sources_fp() {
@@ -206,8 +211,7 @@ sources_fp() {
 
 # What the container holds for this map: the CRC the VPK directory records for the map's
 # world physics. A workshop container nests the map as maps/<map>.vpk, so that inner VPK is
-# extracted and read the same way — a nested copy and a loose copy of the same map compare
-# equal. Empty when it cannot be read (then nothing is assumed equal).
+# extracted and read the same way. Empty when it cannot be read (then nothing is assumed equal).
 content_id() {
     local container=$1 map=$2 tmp id
     id=$("$vrf" -i "$container" --vpk_list -f "maps/$map/world_physics.vmdl_c" 2>/dev/null \
@@ -223,47 +227,14 @@ content_id() {
     echo "$id"
 }
 
-declare -A pin
-pin_default=""
-[ -f "$output_dir/map-sources.tsv" ] && while IFS=$'\t' read -r m p _; do
-    case $m in ''|\#*) continue ;; esac
-    if [ "$m" = "*" ]; then pin_default=$p; else pin[$m]=$p; fi
-done < "$output_dir/map-sources.tsv"
-
-# "workshop" for a container under the Steam workshop content tree, "game" for anything else.
-kind_of() { case $1 in */workshop/content/*) echo workshop ;; *) echo game ;; esac; }
-
-# Sets resolved_container / resolved_note for a map; returns 1 when the name is ambiguous.
+# Sets resolved_container / resolved_note for "<identity>|<map>"; returns 1 when two containers
+# of that one identity hold different maps under the name, 2 when there is none.
 resolve_container() {
-    local map=$1 list=() c first_id id
-    while IFS= read -r c; do [ -n "$c" ] && list+=("$c"); done <<< "${candidates[$map]:-}"
+    local key=$1 map=${1#*|} list=() c first_id id
+    while IFS= read -r c; do [ -n "$c" ] && list+=("$c"); done <<< "${candidates[$key]:-}"
     resolved_container=""; resolved_note=""
     [ ${#list[@]} -gt 0 ] || return 2
     if [ ${#list[@]} -eq 1 ]; then resolved_container=${list[0]}; return 0; fi
-    local want=${pin[$map]:-$pin_default}
-    if [ "$want" = workshop ] || [ "$want" = game ]; then
-        # A kind, not a container: keep the copies of that kind and carry on with those.
-        local kept=()
-        for c in "${list[@]}"; do [ "$(kind_of "$c")" = "$want" ] && kept+=("$c"); done
-        if [ ${#kept[@]} -eq 1 ]; then
-            resolved_container=${kept[0]}; resolved_note="the $want copy, by map-sources.tsv (${#list[@]} containers)"
-            return 0
-        fi
-        if [ ${#kept[@]} -eq 0 ]; then
-            resolved_note="map-sources.tsv asks for the $want copy and none of ${#list[@]} containers is one"
-            return 1
-        fi
-        list=("${kept[@]}")
-    elif [ -n "$want" ]; then
-        for c in "${list[@]}"; do
-            if [ "$c" = "$want" ] || [ "$(workshop_id_of "$c")" = "$want" ]; then
-                resolved_container=$c; resolved_note="pinned by map-sources.tsv (${#list[@]} containers)"
-                return 0
-            fi
-        done
-        resolved_note="pin '$want' matches none of ${#list[@]} containers"
-        return 1
-    fi
     first_id=$(content_id "${list[0]}" "$map")
     if [ -n "$first_id" ]; then
         for c in "${list[@]:1}"; do
@@ -275,35 +246,62 @@ resolve_container() {
         resolved_container=${list[0]}; resolved_note="${#list[@]} identical containers"
         return 0
     fi
-    resolved_note="${#list[@]} containers with different content"
+    resolved_note="${#list[@]} containers of one identity with different content"
     return 1
 }
 
+sorted_keys() { printf '%s\n' "${!candidates[@]}" | sort -t'|' -k2,2 -k1,1; }
+
 if [ "$index_only" = 1 ]; then
-    for map in $(printf '%s\n' "${!candidates[@]}" | sort); do
-        resolve_container "$map"; rc=$?
-        n=$(printf '%s' "${candidates[$map]}" | grep -c .)
+    declare -A identities_of
+    for key in "${!candidates[@]}"; do identities_of[${key#*|}]+="${key%%|*} "; done
+    while IFS= read -r key; do
+        map=${key#*|}; identity=${key%%|*}
         while IFS= read -r c; do
-            [ -n "$c" ] || continue
-            mark=" "; [ "$c" = "$resolved_container" ] && mark="*"
-            [ "$rc" = 1 ] && mark="?"
-            printf '%s %s\tworkshop=%s\t%s\n' "$mark" "$map" "$(workshop_id_of "$c")" "$c"
-        done <<< "${candidates[$map]}"
-        [ "$n" -gt 1 ] && echo "    ^ $map: $resolved_note"
+            [ -n "$c" ] && printf '%s\t%s\t%s\n' "$identity" "$map" "$c"
+        done <<< "${candidates[$key]}"
+    done < <(sorted_keys)
+    echo
+    for map in $(printf '%s\n' "${!identities_of[@]}" | sort); do
+        n=$(echo "${identities_of[$map]}" | wc -w)
+        [ "$n" -gt 1 ] && echo "# $map exists as: $(echo "${identities_of[$map]}" | xargs -n1 | sort | xargs)"
     done
     exit 0
 fi
 
+declare -A skip
+[ -f "$output_dir/skip-maps.txt" ] && while IFS= read -r line; do
+    line=${line%%#*}; line=$(echo "$line" | tr -d '[:space:]')
+    [ -n "$line" ] && skip[$line]=1
+done < "$output_dir/skip-maps.txt"
+
+# Which identity+map pairs this run considers.
+keys=()
+not_found=()
 if [ "$bake_all" = 1 ]; then
     # Skip 3D-skybox sub-maps and editor/prefab scenes by name, as before. Anything that
     # slips through and has no world physics is reported in its own section below, from the
     # baker's own "VPK entry not found" — evidence, not a name guess.
-    maps=()
-    while IFS= read -r m; do maps+=("$m"); done < <(printf '%s\n' "${!candidates[@]}" \
-        | grep -viE 'skybox|3d_?sky|_sky$|^sky/|^ui/|^prefabs/|/prefabs/|^editor/|^lobby_|^glass_test$|^dynamic$' | sort)
-    echo "== --all: ${#maps[@]} maps to consider"
+    while IFS= read -r key; do
+        echo "${key#*|}" | grep -qviE 'skybox|3d_?sky|_sky$|^sky/|^ui/|^prefabs/|/prefabs/|^editor/|^lobby_|^glass_test$|^dynamic$' \
+            && keys+=("$key")
+    done < <(sorted_keys)
+    echo "== --all: ${#keys[@]} bakes to consider"
+else
+    for arg in "${maps[@]:-}"; do
+        [ -n "$arg" ] || continue
+        matched=0
+        if [[ $arg =~ ^(standard|workshop/[0-9]+)/(.+)$ ]] && [ -n "${candidates["${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"]:-}" ]; then
+            keys+=("${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"); matched=1
+        else
+            while IFS= read -r key; do
+                [ "${key#*|}" = "$arg" ] && { keys+=("$key"); matched=1; }
+            done < <(sorted_keys)
+        fi
+        [ "$matched" = 1 ] || not_found+=("$arg")
+    done
 fi
-[ ${#maps[@]} -gt 0 ] || die "no maps given (name them, or pass --all)"
+[ ${#keys[@]} -gt 0 ] || [ ${#not_found[@]} -gt 0 ] || die "no maps given (name them, or pass --all)"
 
 staging="$output_dir/.staging"
 mkdir -p "$output_dir/archive" "$output_dir/logs" "$staging" || die "cannot create output folders"
@@ -313,30 +311,34 @@ flock -n 9 || die "another bake-maps run holds $output_dir/.bake.lock"
 rm -rf "${staging:?}"/*
 
 # ---- manifest ----------------------------------------------------------------------------
-# One row per map. "good_*" describes the bake currently published as <map>.bvh8; the other
+# One row per identity and map. "good_*" and bake_path describe the published bake; the other
 # columns describe the last attempt. A failed attempt never rewrites the good_* columns.
-manifest="$output_dir/manifest.v2.tsv"
-declare -A m_status m_class m_container m_workshop m_src m_tools g_src g_crc g_tools g_date g_container
+manifest="$output_dir/bake-manifest.tsv"
+declare -A m_status m_class m_container m_src m_tools g_src g_crc g_tools g_date g_container
 if [ -f "$manifest" ]; then
-    while IFS=$'\t' read -r map st cl co ws sr tl gs gc gt gd gco; do
-        case $map in ''|\#*) continue ;; esac
-        m_status[$map]=$st; m_class[$map]=$cl; m_container[$map]=$co; m_workshop[$map]=$ws
-        m_src[$map]=$sr; m_tools[$map]=$tl
-        g_src[$map]=$gs; g_crc[$map]=$gc; g_tools[$map]=$gt; g_date[$map]=$gd; g_container[$map]=$gco
+    while IFS=$'\t' read -r identity map st cl co sr tl gs gc gt gd gco _; do
+        case $identity in ''|\#*) continue ;; esac
+        key="$identity|$map"
+        m_status[$key]=$st; m_class[$key]=$cl; m_container[$key]=$co
+        m_src[$key]=$sr; m_tools[$key]=$tl
+        g_src[$key]=$gs; g_crc[$key]=$gc; g_tools[$key]=$gt; g_date[$key]=$gd; g_container[$key]=$gco
     done < "$manifest"
-elif [ -f "$output_dir/manifest.tsv" ]; then
-    echo "== no manifest.v2.tsv yet: existing bakes were made by unknown tools and are rebuilt once"
+else
+    echo "== no bake-manifest.tsv yet: every map is baked once into standard/ and workshop/<id>/"
+    ls "$output_dir"/*.bvh8 >/dev/null 2>&1 \
+        && echo "   bakes from the previous script ($output_dir/<map>.bvh8) are left in place and no longer updated"
 fi
 
 write_manifest() {
     {
         echo "$MANIFEST_HEADER"
-        printf '#map\tstatus\tclass\tcontainer\tworkshop_id\tattempt_sources\tattempt_tools\tgood_sources\tgood_crc32\tgood_tools\tgood_date\tgood_container\n'
-        for map in "${!m_status[@]}"; do
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$map" \
-                "${m_status[$map]}" "${m_class[$map]:--}" "${m_container[$map]:--}" "${m_workshop[$map]:--}" \
-                "${m_src[$map]:--}" "${m_tools[$map]:--}" "${g_src[$map]:--}" "${g_crc[$map]:--}" \
-                "${g_tools[$map]:--}" "${g_date[$map]:--}" "${g_container[$map]:--}"
+        printf '#identity\tmap\tstatus\tclass\tcontainer\tattempt_sources\tattempt_tools\tgood_sources\tgood_crc32\tgood_tools\tgood_date\tgood_container\tbake_path\n'
+        for key in "${!m_status[@]}"; do
+            bake_path="-"; [ "${g_crc[$key]:--}" != "-" ] && bake_path="${key%%|*}/${key#*|}.bvh8"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${key%%|*}" "${key#*|}" \
+                "${m_status[$key]}" "${m_class[$key]:--}" "${m_container[$key]:--}" \
+                "${m_src[$key]:--}" "${m_tools[$key]:--}" "${g_src[$key]:--}" "${g_crc[$key]:--}" \
+                "${g_tools[$key]:--}" "${g_date[$key]:--}" "${g_container[$key]:--}" "$bake_path"
         done | sort
     } > "$manifest.tmp" && mv -f "$manifest.tmp" "$manifest"
 }
@@ -379,42 +381,42 @@ probe_physics() {
 json_field() { echo "$1" | grep -o "\"$2\":\"\\?[^,\"}]*" | head -1 | sed 's/.*:"\{0,1\}//'; }
 
 ok=0; skipped=0; failed=(); no_physics=(); ambiguous=(); excluded=(); timings=()
+for arg in "${not_found[@]:-}"; do
+    [ -n "$arg" ] || continue
+    echo "== $arg: NOT FOUND in any VPK under $server_root"
+    failed+=("$arg (not in cache)")
+done
 total_start=$(date +%s)
-for map in "${maps[@]}"; do
-    if [ "${pin[$map]:-}" = skip ]; then
-        excluded+=("$map")
+for key in "${keys[@]:-}"; do
+    [ -n "$key" ] || continue
+    identity=${key%%|*}; map=${key#*|}; name="$identity/$map"
+    if [ -n "${skip[$map]:-}" ] || [ -n "${skip[$name]:-}" ]; then
+        excluded+=("$name")
         continue
     fi
-    resolve_container "$map"; rc=$?
-    if [ "$rc" = 2 ]; then
-        echo "== $map: NOT FOUND in any VPK under $server_root"
-        failed+=("$map (not in cache)")
-        continue
-    fi
+    resolve_container "$key"; rc=$?
     if [ "$rc" = 1 ]; then
-        echo "== $map: AMBIGUOUS — $resolved_note; pin one in $output_dir/map-sources.tsv:"
-        while IFS= read -r c; do
-            [ -n "$c" ] && echo "     workshop=$(workshop_id_of "$c")  $c"
-        done <<< "${candidates[$map]}"
-        m_status[$map]="ambiguous"; m_class[$map]="duplicate-name"
-        ambiguous+=("$map")
+        echo "== $name: AMBIGUOUS — $resolved_note:"
+        while IFS= read -r c; do [ -n "$c" ] && echo "     $c"; done <<< "${candidates[$key]}"
+        m_status[$key]="ambiguous"; m_class[$key]="duplicate-in-identity"
+        ambiguous+=("$name")
         continue
     fi
     container=$resolved_container
+    published="$output_dir/$identity/$map.bvh8"
     current_src=$(sources_fp "$container")
-    if [ "$force" = 0 ] && [ -f "$output_dir/$map.bvh8" ] && [ "${m_status[$map]:-}" = "ok" ] \
-        && [ "${g_src[$map]:-}" = "$current_src" ] && [ "${g_tools[$map]:-}" = "$tools_fp" ] \
-        && [ "${g_container[$map]:-}" = "$container" ]; then
+    if [ "$force" = 0 ] && [ -f "$published" ] && [ "${m_status[$key]:-}" = "ok" ] \
+        && [ "${g_src[$key]:-}" = "$current_src" ] && [ "${g_tools[$key]:-}" = "$tools_fp" ] \
+        && [ "${g_container[$key]:-}" = "$container" ]; then
         skipped=$((skipped + 1))
         continue
     fi
 
-    echo "== $map: baking from $container${resolved_note:+ [$resolved_note]}"
-    m_container[$map]=$container; m_workshop[$map]=$(workshop_id_of "$container")
-    m_src[$map]=$current_src; m_tools[$map]=$tools_fp
-    stage="$staging/$map.bvh8"
-    log="$output_dir/logs/$map.log"
-    mkdir -p "$(dirname "$stage")" "$(dirname "$log")" "$(dirname "$output_dir/$map.bvh8")"
+    echo "== $name: baking from $container${resolved_note:+ [$resolved_note]}"
+    m_container[$key]=$container; m_src[$key]=$current_src; m_tools[$key]=$tools_fp
+    stage="$staging/$identity/$map.bvh8"
+    log="$output_dir/logs/$identity/$map.log"
+    mkdir -p "$(dirname "$stage")" "$(dirname "$log")" "$(dirname "$published")"
     map_start=$(date +%s)
     # Run from the staging area: VRF drops an exceptions.txt into its working directory.
     (cd "$staging" && "$baker" --game "$server_root" --map "$map" --vpk "$container" \
@@ -437,7 +439,6 @@ for map in "${maps[@]}"; do
 
     if [ -n "$class" ]; then
         rm -f "$stage"
-        m_status[$map]="failed"; m_class[$map]=$class
         probe=""
         if [ "$class" = "missing-physics" ]; then
             probe=$(probe_physics "$container" "$map"); echo "$probe" >> "$log"
@@ -445,51 +446,51 @@ for map in "${maps[@]}"; do
             # a helper scene.
             case $probe in world\ physics\ present*) class="name-mismatch" ;; esac
         fi
-        m_class[$map]=$class
+        m_status[$key]="failed"; m_class[$key]=$class
         if [ "$class" = "missing-physics" ]; then
             echo "   no world physics in the VPK (helper scene?) — nothing to bake"
-            no_physics+=("$map")
+            no_physics+=("$name")
         else
-            echo "== $map: BAKE FAILED [$class] — full output in $log"
+            echo "== $name: BAKE FAILED [$class] — full output in $log"
             { grep -E 'Exception|cs2fow_baker:|validation:' "$log" || tail -5 "$log"; } | head -6 | sed 's/^/     /'
             [ -n "$probe" ] && echo "$probe" | sed 's/^/     /'
-            failed+=("$map [$class]")
+            failed+=("$name [$class]")
         fi
-        [ -f "$output_dir/$map.bvh8" ] && echo "     the published $map.bvh8 is left as it was"
+        [ -f "$published" ] && echo "     the published $name.bvh8 is left as it was"
         [ "$class" = "tool-missing" ] && { write_manifest; die "the VRF CLI disappeared mid-run"; }
         continue
     fi
 
     elapsed=$(($(date +%s) - map_start))
     echo "   ${elapsed}s, $(du -h "$stage" | cut -f1), $triangles triangles, source crc $crc"
-    timings+=("$elapsed $map")
+    timings+=("$elapsed $name")
     # Archive first, publish second: the archive copy exists before anything live changes.
-    archived="$output_dir/archive/$map-$crc.bvh8"
+    archived="$output_dir/archive/$identity/$map-$crc.bvh8"
     mkdir -p "$(dirname "$archived")"
     if [ ! -f "$archived" ]; then
-        cp "$stage" "$archived" || die "could not archive $map"
+        cp "$stage" "$archived" || die "could not archive $name"
     elif ! cmp -s "$stage" "$archived"; then
         # Same map source, different triangles: the tools changed what they extract.
-        variant="$output_dir/archive/$map-$crc.t${vrf_sha:0:8}.bvh8"
+        variant="$output_dir/archive/$identity/$map-$crc.t${vrf_sha:0:8}.bvh8"
         echo "   note: differs from the archived bake of the same source (tool change) — kept as $(basename "$variant")"
         [ -f "$variant" ] || cp "$stage" "$variant"
     fi
-    mv -f "$stage" "$output_dir/$map.bvh8" || die "could not publish $map"
+    mv -f "$stage" "$published" || die "could not publish $name"
     today=$(date -u +%F)
     printf '%s\t%s\t%s\n' "$today" "$map" "$crc" >> "$output_dir/archive/bakes-history.tsv"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$today" "$map" "$crc" "${m_workshop[$map]}" "$container" "$tools_fp" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$today" "$identity" "$map" "$crc" "$container" "$tools_fp" \
         >> "$output_dir/archive/bakes-history-v2.tsv"
-    m_status[$map]="ok"; m_class[$map]="-"
-    g_src[$map]=$current_src; g_crc[$map]=$crc; g_tools[$map]=$tools_fp
-    g_date[$map]=$today; g_container[$map]=$container
+    m_status[$key]="ok"; m_class[$key]="-"
+    g_src[$key]=$current_src; g_crc[$key]=$crc; g_tools[$key]=$tools_fp
+    g_date[$key]=$today; g_container[$key]=$container
     ok=$((ok + 1))
 done
 
-# A full run knows the whole cache: a map that is no longer in it keeps its files and its
-# history but is marked, so nothing treats its bake as describing a map on disk.
+# A full run knows the whole cache: an identity+map that is no longer in it keeps its files and
+# its history but is marked, so nothing treats its bake as describing a map on disk.
 if [ "$bake_all" = 1 ]; then
-    for map in "${!m_status[@]}"; do
-        [ -n "${candidates[$map]:-}" ] || { m_status[$map]="orphan"; m_class[$map]="not-in-cache"; }
+    for key in "${!m_status[@]}"; do
+        [ -n "${candidates[$key]:-}" ] || { m_status[$key]="orphan"; m_class[$key]="not-in-cache"; }
     done
 fi
 write_manifest
@@ -502,7 +503,7 @@ if [ ${#timings[@]} -gt 0 ]; then
     printf '%s\n' "${timings[@]}" | sort -rn | head -20 | while read -r t m; do printf '   %4ss  %s\n' "$t" "$m"; done
 fi
 for f in "${failed[@]:-}"; do [ -n "$f" ] && echo "   FAILED: $f"; done
-for f in "${ambiguous[@]:-}"; do [ -n "$f" ] && echo "   AMBIGUOUS: $f (pin a container in map-sources.tsv)"; done
+for f in "${ambiguous[@]:-}"; do [ -n "$f" ] && echo "   AMBIGUOUS: $f"; done
 for f in "${no_physics[@]:-}"; do [ -n "$f" ] && echo "   NO WORLD PHYSICS: $f"; done
-for f in "${excluded[@]:-}"; do [ -n "$f" ] && echo "   NOT BAKED (skip in map-sources.tsv): $f"; done
+for f in "${excluded[@]:-}"; do [ -n "$f" ] && echo "   NOT BAKED (listed in skip-maps.txt): $f"; done
 [ ${#failed[@]} -eq 0 ] && [ ${#ambiguous[@]} -eq 0 ]

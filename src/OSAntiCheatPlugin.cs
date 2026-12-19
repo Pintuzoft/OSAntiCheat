@@ -68,6 +68,9 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
     // Geometric LOS gate: current map's CS2FOW bake + per-(observer, enemy) blocking-packet
     // cache so near-stationary pairs skip the BVH descent (see docs/visibility-oracle.md).
     private readonly MapBakeService _bake = new();
+    private string? _bakeMap;        // the map the current bake load is for
+    private string _spawnMap = "";   // last server_spawn: map name ...
+    private string _spawnAddon = ""; // ... and mounted addon (workshop item id for a workshop map)
     private readonly Dictionary<(int Observer, int Enemy), uint> _geoCache = new();
 
     private readonly Dictionary<int, float> _lastFire = new();
@@ -244,6 +247,7 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         // Geometric gate: load the current map's bake in the background at every map change.
         // Missing/invalid bake => geo gating silently inactive (spotted-only behaviour remains).
         RegisterListener<Listeners.OnMapStart>(LoadBakeForMap);
+        RegisterEventHandler<EventServerSpawn>(OnServerSpawn);
         if (hotReload) LoadBakeForMap(Server.MapName);
 
         // Diagnostic: confirms on a live server that the sampler reads correct engine data.
@@ -616,6 +620,33 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         // Silent aim's far-precision pair is counted per map, like the archive sessions it was read from.
         _silent.Reset();
         _chatThrottle.Reset(); // fresh map, fresh notice budget per player
+        _bakeMap = mapName;
+        StartBakeLoad(mapName);
+    }
+
+    /// <summary>
+    /// The engine's server_spawn event names the map and the mounted addon — for a workshop map,
+    /// its workshop item id. That is the only thing that tells the game's de_nuke from a workshop
+    /// de_nuke, or the summer de_island from the winter one. It can arrive on either side of
+    /// OnMapStart, so the bake is loaded again when it names the map already running.
+    /// </summary>
+    private HookResult OnServerSpawn(EventServerSpawn @event, GameEventInfo info)
+    {
+        _spawnMap = @event.Mapname ?? "";
+        _spawnAddon = @event.Addonname ?? "";
+        Logger.LogInformation("[geo] server_spawn: map '{Map}', addon '{Addon}'", _spawnMap, _spawnAddon);
+        if (_bakeMap is { } running && SameMap(running, _spawnMap))
+            StartBakeLoad(running);
+        return HookResult.Continue;
+    }
+
+    // The event may carry a path-like name ("workshop/<id>/de_x"); only the last part is the map.
+    private static bool SameMap(string mapName, string reported) =>
+        string.Equals(mapName, reported[(reported.LastIndexOfAny(['/', '\\']) + 1)..], StringComparison.OrdinalIgnoreCase);
+
+    private void StartBakeLoad(string mapName)
+    {
+        _geoCache.Clear();
         if (string.IsNullOrWhiteSpace(Config.BakesDir))
         {
             _bake.Clear();
@@ -624,8 +655,10 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         string dir = Path.IsPathRooted(Config.BakesDir)
             ? Config.BakesDir
             : Path.GetFullPath(Path.Combine(ModuleDirectory, Config.BakesDir));
+        // An addon reported for another map (the previous one) says nothing about this one.
+        var workshopIds = SameMap(mapName, _spawnMap) ? BakeManifest.WorkshopIds(_spawnAddon) : [];
         _bake.LoadFor(mapName, dir, line => Logger.LogInformation("[geo] {Line}", line),
-            Config.RequireVerifiedBakes);
+            Config.RequireVerifiedBakes, workshopIds);
     }
 
     private void PollWallhack()
