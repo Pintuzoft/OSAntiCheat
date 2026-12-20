@@ -221,6 +221,34 @@ run --all
 check "identical copies inside one identity bake" has "workshop/888/de_clash: baking from $ws/888/888.vpk \[2 identical containers\]"
 rm -r "$ws/888"
 
+# --- a bake the baker emptied: validates, but nearly everything is visible through it --------
+vpk "$ws/3253703883/3253703883.vpk" "de_night ddd1 sparse" "de_day ddd2"
+run --all
+check "near-empty bake fails as filtered-out" has "workshop/3253703883/de_night \[filtered-out\]"
+check "near-empty bake names the numbers" has "kept 160 of 285918 triangles"
+check "near-empty bake exits non-zero" [ "$rc" != 0 ]
+check "near-empty bake not published" [ ! -e "$out/workshop/3253703883/de_night.bvh8" ]
+check "near-empty bake status failed" [ "$(field workshop/3253703883 de_night 3)" = failed ]
+check "near-empty bake class recorded" [ "$(field workshop/3253703883 de_night 4)" = filtered-out ]
+check "near-empty bake has no bake path" [ "$(field workshop/3253703883 de_night 13)" = - ]
+check "its sibling in the same item still bakes" [ -f "$out/workshop/3253703883/de_day.bvh8" ]
+check "staging empty after a filtered-out bake" [ -z "$(ls -A "$out/.staging")" ]
+
+# One published before the rule existed (status ok, sources and tools unchanged) is not
+# skipped as unchanged: it is baked again, fails, and is withdrawn — the archive keeps it.
+MIN_ACCEPTED_PERCENT=0 run --all
+check "without the rule the near-empty bake publishes" [ -f "$out/workshop/3253703883/de_night.bvh8" ]
+check "without the rule it is recorded ok" [ "$(field workshop/3253703883 de_night 3)" = ok ]
+run --all
+check "an old near-empty bake is not skipped" has "workshop/3253703883/de_night: baking"
+check "an old near-empty bake is withdrawn" has "was this same near-empty bake: withdrawn"
+check "withdrawn bake is gone from the published tree" [ ! -e "$out/workshop/3253703883/de_night.bvh8" ]
+check "withdrawn bake stays in the archive" [ -f "$out/archive/workshop/3253703883/de_night-0xddd1.bvh8" ]
+check "withdrawn bake has no bake path" [ "$(field workshop/3253703883 de_night 13)" = - ]
+check "withdrawn bake has no good crc" [ "$(field workshop/3253703883 de_night 9)" = - ]
+check "healthy sibling was skipped, not rebaked" bash -c "! grep -q 'de_day: baking' '$work/last.log'"
+rm -r "$ws/3253703883"
+
 # --- tool pinning ---------------------------------------------------------------------------
 FAKE_VRF_VERSION=19.2.6339 run --all
 check "old VRF refused" [ "$rc" = 3 ]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stand-in for cs2fow_baker in tests/bake-maps.test.sh. A fake VPK is a text file:
 #   FAKEVPK
-#   <map> <content-token> [fail:<class> | garbage]
+#   <map> <content-token> [fail:<class> | garbage | wrongname | sparse]
 vpk=""; map=""; out=""; mode="bake"; vrf=""
 while [ $# -gt 0 ]; do
     case $1 in
@@ -38,4 +38,11 @@ case ${3:-} in
     wrongname) echo "BVH8 other_map 0x$2 10" > "$out"; exit 0 ;;
 esac
 echo exceptions > exceptions.txt   # VRF litters its working directory
+if [ "${3:-}" = sparse ]; then
+    # The baker keeps almost nothing and still writes a file that validates.
+    echo "$map: crc=0x$2, raw=285918, accepted=160, nodes=9, packets=32, depth=2"
+    echo "BVH8 $map 0x$2 160 $("$vrf" --flavour)" > "$out"
+    exit 0
+fi
+echo "$map: crc=0x$2, raw=120, accepted=100, nodes=1, packets=1, depth=1"
 echo "BVH8 $map 0x$2 100 $("$vrf" --flavour)" > "$out"

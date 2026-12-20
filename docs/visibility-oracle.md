@@ -164,6 +164,7 @@ are printed in every summary.
 | `name-mismatch` | no world physics under this map name, but the container holds physics under another name (renamed map) |
 | `missing-physics` | the container holds no world physics at all — a helper/skybox scene; listed apart, not counted as a failure |
 | `empty-geometry` / `invalid-geometry` | physics decoded but held no usable triangles |
+| `filtered-out` | the baker kept under 2 % of the map's triangles (`raw=`/`accepted=` in the per-bake log; `MIN_ACCEPTED_PERCENT`): a file that validates but blocks almost no sight line. Not published; a published copy of the same bake is withdrawn to `archive/`. Measured on 192 maps: four at 0.06–0.60 % (`de_nuke_night`, `de_nuke_snow`, `de_nuke_halloween`, `object_d17`), the next at 5.2 %, median 92 %. Why the baker drops these maps' geometry is not known |
 | `invalid-output` | the baker wrote a file that does not validate, or one for another map name |
 | `duplicate-in-identity` (status `ambiguous`) | two containers of one identity hold different maps under the name |
 | `vrf-error` / `vrf-timeout` / `unreadable-vpk` / `baker-error` | as named |
