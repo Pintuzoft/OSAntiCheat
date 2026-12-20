@@ -23,7 +23,7 @@ namespace OSMapProbe;
 public sealed class MapIdentityProbe : BasePlugin
 {
     public override string ModuleName => "OSMapProbe";
-    public override string ModuleVersion => "0.1.1";
+    public override string ModuleVersion => "0.1.2";
     public override string ModuleAuthor => "DreamHealer";
     public override string ModuleDescription => "Logs how the loaded map can be identified (read-only diagnostics)";
 
@@ -109,13 +109,19 @@ public sealed class MapIdentityProbe : BasePlugin
 
         LogConVars();
         LogFiles(mapName);
+        LogOpenPackages("at map start");
 
         // Verdicts after the dust has settled; a late server_spawn would show up between them.
         int start = _mapStarts;
-        AddTimer(3f, () => Verdict(start, mapName, "3 s after map start"));
+        AddTimer(3f, () =>
+        {
+            Verdict(start, mapName, "3 s after map start");
+            if (start == _mapStarts) LogOpenPackages("3 s after map start");
+        });
         AddTimer(15f, () =>
         {
             Verdict(start, mapName, "15 s after map start");
+            if (start == _mapStarts) LogOpenPackages("15 s after map start");
             if (start != _mapStarts || !RunStatus.Value) return;
             Say("running `status` — its output (spawngroup lines) follows in the server console log");
             Server.ExecuteCommand("status");
@@ -210,6 +216,55 @@ public sealed class MapIdentityProbe : BasePlugin
             int items = Directory.Exists(workshop) ? Directory.GetDirectories(workshop).Length : -1;
             return $"on disk: standard copy of {Quote(mapName)} in csgo/maps: {(standard ? "YES" : "no")}; " +
                    $"workshop items installed: {(items < 0 ? "(folder not found at " + workshop + ")" : items.ToString(CultureInfo.InvariantCulture))}";
+        }));
+    }
+
+    /// <summary>
+    /// Which .vpk files the server process itself holds open or mapped, read from /proc (Linux).
+    /// The engine reported nothing to plugins on the test server (no server_spawn at all), but a
+    /// mounted workshop item is a file the process has open — that is what is loaded, not what
+    /// was asked for. Managed file reads only; no engine call.
+    /// </summary>
+    private void LogOpenPackages(string when)
+    {
+        Say($"  open packages [{when}]: " + Try(() =>
+        {
+            if (!Directory.Exists("/proc/self/fd")) return "(no /proc/self/fd — not Linux?)";
+            var paths = new SortedSet<string>(StringComparer.Ordinal);
+            int descriptors = 0;
+            foreach (string entry in Directory.EnumerateFileSystemEntries("/proc/self/fd"))
+            {
+                descriptors++;
+                string? target = null;
+                try { target = new FileInfo(entry).LinkTarget; } catch { /* closed meanwhile */ }
+                if (target is not null && target.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase)) paths.Add("fd " + target);
+            }
+            try
+            {
+                foreach (string line in File.ReadLines("/proc/self/maps"))
+                {
+                    int slash = line.IndexOf('/');
+                    if (slash < 0) continue;
+                    string mapped = line[slash..].Trim();
+                    if (mapped.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase)) paths.Add("mmap " + mapped);
+                }
+            }
+            catch { /* the fd list alone is still an answer */ }
+
+            var ids = new SortedSet<string>(StringComparer.Ordinal);
+            var shown = new List<string>();
+            int core = 0;
+            foreach (string path in paths)
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(path, @"/workshop/content/\d+/(\d+)/");
+                if (match.Success) ids.Add(match.Groups[1].Value);
+                // The game's own pak01/shaders packages say nothing about the map: count, don't list.
+                if (match.Success || path.Contains("/maps/", StringComparison.Ordinal)) shown.Add(path);
+                else core++;
+            }
+            return $"{descriptors} descriptors, {paths.Count} .vpk open; workshop ids: " +
+                   (ids.Count > 0 ? string.Join(", ", ids) : "NONE") +
+                   $"; map/workshop packages: {(shown.Count > 0 ? string.Join(" ; ", shown) : "none")}; other packages: {core}";
         }));
     }
 
