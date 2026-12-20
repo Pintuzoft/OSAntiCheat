@@ -68,9 +68,7 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
     // Geometric LOS gate: current map's CS2FOW bake + per-(observer, enemy) blocking-packet
     // cache so near-stationary pairs skip the BVH descent (see docs/visibility-oracle.md).
     private readonly MapBakeService _bake = new();
-    private string? _bakeMap;        // the map the current bake load is for
-    private string _spawnMap = "";   // last server_spawn: map name ...
-    private string _spawnAddon = ""; // ... and mounted addon (workshop item id for a workshop map)
+    private int _bakeAttempt;        // one identification run per map start; a newer one cancels the older
     private readonly Dictionary<(int Observer, int Enemy), uint> _geoCache = new();
 
     private readonly Dictionary<int, float> _lastFire = new();
@@ -247,7 +245,6 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         // Geometric gate: load the current map's bake in the background at every map change.
         // Missing/invalid bake => geo gating silently inactive (spotted-only behaviour remains).
         RegisterListener<Listeners.OnMapStart>(LoadBakeForMap);
-        RegisterEventHandler<EventServerSpawn>(OnServerSpawn);
         if (hotReload) LoadBakeForMap(Server.MapName);
 
         // Diagnostic: confirms on a live server that the sampler reads correct engine data.
@@ -620,47 +617,62 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         // Silent aim's far-precision pair is counted per map, like the archive sessions it was read from.
         _silent.Reset();
         _chatThrottle.Reset(); // fresh map, fresh notice budget per player
-        _bakeMap = mapName;
-        Logger.LogInformation("[geo] map start: '{Map}' (server_spawn so far: map '{SpawnMap}', addon '{Addon}')",
-            mapName, _spawnMap, _spawnAddon);
-        StartBakeLoad(mapName);
+        IdentifyThenLoadBake(mapName);
     }
+
+    // The map's packages are opened during the first seconds of the map: look after 2 s, then
+    // every second, and act on the first identity two readings in a row agree on. Past the last
+    // attempt the map is loaded as "identity unknown" — a bake only if its name is unique.
+    private const float IdentifyFirstSeconds = 2f, IdentifyStepSeconds = 1f;
+    private const int IdentifyMaxReadings = 20;
 
     /// <summary>
-    /// The engine's server_spawn event names the map and the mounted addon — for a workshop map,
-    /// its workshop item id. That is the only thing that tells the game's de_nuke from a workshop
-    /// de_nuke, or the summer de_island from the winter one. It can arrive on either side of
-    /// OnMapStart, so the bake is loaded again when it names the map already running.
+    /// Finds out WHICH map of this name is loaded before any bake is used: the game's de_nuke
+    /// or a workshop de_nuke, the summer de_island or the winter one. The engine tells plugins
+    /// nothing (server_spawn never arrives), so the answer is read off the packages the server
+    /// process holds open — see <see cref="MountedPackages"/>. Until it is known no bake is
+    /// loaded and the geo gate is inactive.
     /// </summary>
-    private HookResult OnServerSpawn(EventServerSpawn @event, GameEventInfo info)
+    private void IdentifyThenLoadBake(string mapName)
     {
-        _spawnMap = @event.Mapname ?? "";
-        _spawnAddon = @event.Addonname ?? "";
-        Logger.LogInformation("[geo] server_spawn: map '{Map}', addon '{Addon}'", _spawnMap, _spawnAddon);
-        if (_bakeMap is { } running && SameMap(running, _spawnMap))
-            StartBakeLoad(running);
-        return HookResult.Continue;
+        int attempt = ++_bakeAttempt;
+        _bake.Clear();
+        if (string.IsNullOrWhiteSpace(Config.BakesDir)) return;
+
+        MountedPackages.Identity? previous = null;
+        int readings = 0;
+        void Look()
+        {
+            if (attempt != _bakeAttempt) return; // the map changed again
+            var open = MountedPackages.ReadOpenPackages();
+            var identity = MountedPackages.Identify(open, mapName);
+            readings++;
+            bool settled = identity.Origin != MountedPackages.Origin.Unknown && identity.SameAs(previous);
+            // No list at all (not Linux) will not appear by waiting.
+            if (settled || open is null || readings >= IdentifyMaxReadings)
+            {
+                if (!settled)
+                    identity = new(MountedPackages.Origin.Unknown, [], identity.Reason);
+                Logger.LogInformation("[geo] map '{Map}' identity: {Origin} — {Reason} ({Readings} reading(s))",
+                    mapName, identity.Origin, identity.Reason, readings);
+                StartBakeLoad(mapName, identity);
+                return;
+            }
+            previous = identity;
+            AddTimer(IdentifyStepSeconds, Look);
+        }
+        AddTimer(IdentifyFirstSeconds, Look);
     }
 
-    // The event may carry a path-like name ("workshop/<id>/de_x"); only the last part is the map.
-    private static bool SameMap(string mapName, string reported) =>
-        string.Equals(mapName, reported[(reported.LastIndexOfAny(['/', '\\']) + 1)..], StringComparison.OrdinalIgnoreCase);
-
-    private void StartBakeLoad(string mapName)
+    private void StartBakeLoad(string mapName, MountedPackages.Identity identity)
     {
         _geoCache.Clear();
-        if (string.IsNullOrWhiteSpace(Config.BakesDir))
-        {
-            _bake.Clear();
-            return;
-        }
         string dir = Path.IsPathRooted(Config.BakesDir)
             ? Config.BakesDir
             : Path.GetFullPath(Path.Combine(ModuleDirectory, Config.BakesDir));
-        // An addon reported for another map (the previous one) says nothing about this one.
-        var workshopIds = SameMap(mapName, _spawnMap) ? BakeManifest.WorkshopIds(_spawnAddon) : [];
         _bake.LoadFor(mapName, dir, line => Logger.LogInformation("[geo] {Line}", line),
-            Config.RequireVerifiedBakes, workshopIds);
+            Config.RequireVerifiedBakes, identity.WorkshopIds,
+            standardProven: identity.Origin == MountedPackages.Origin.Standard);
     }
 
     private void PollWallhack()

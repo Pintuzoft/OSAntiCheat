@@ -106,17 +106,28 @@ multipart segment, its source CRC32, the tools, the date) and path. A bake is re
 sources or either tool changed; unchanged ones are skipped. `archive/bakes-history-v2.tsv`
 is the era index with the same identity (`date, identity, map, crc, container, tools`).
 
-**The plugin first decides which bake is the loaded map.** At map start it reads the mounted
-addon from the engine's `server_spawn` event — for a workshop map, the workshop item id, the
-same value a SourceTV demo header records as `addons` — and logs it
-(`[geo] server_spawn: map 'de_island', addon '3113300441'`). Then:
+**The plugin first decides which bake is the loaded map.** The engine does not tell plugins
+which copy of a map name it loaded: `server_spawn` never reaches them and no ConVar carries
+the workshop item (observed live, 2026-12-20). So the plugin reads it off the packages the
+server process itself holds open (`/proc/self/fd`, Linux): a workshop map shows as
+`.../workshop/content/730/<id>/<id>[_NNN].vpk`, a standard map as `.../csgo/maps/<map>.vpk`.
+That is the map that IS loaded, whatever was asked for — the same item id a SourceTV demo
+header records as `addons`. The packages are opened during the first seconds of a map, so the
+plugin looks from 2 s after map start, once a second, and acts when two readings in a row
+agree; until then no bake is loaded. It logs the outcome
+(`[geo] map 'de_island' identity: Workshop — workshop item 3113300441 is mounted (2 reading(s))`).
+"Standard" is never assumed from finding nothing — it takes the standard package being open
+and no workshop item mounted; a workshop item and the standard package open together, or
+neither after 20 readings, is `Unknown`. Then:
 
-| the server reports | the map name exists as | bake used |
+| the open packages show | the map name exists as | bake used |
 |---|---|---|
 | a workshop item | …that item, among others | that item's |
 | a workshop item | only other identities | none — a standard `de_nuke` is not a substitute for a workshop `de_nuke` |
-| nothing | exactly one identity | that one |
-| nothing | several identities | none |
+| the standard package, no item | …`standard`, among others | the standard one |
+| the standard package, no item | only workshop identities | none |
+| nothing conclusive (`Unknown`) | exactly one identity | that one |
+| nothing conclusive (`Unknown`) | several identities | none |
 
 Every identity of a name counts as a variant whether or not it has a bake: the manifest
 carries a row for each identity+map in the index, including ones that failed (`failed`), were

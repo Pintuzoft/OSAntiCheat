@@ -74,7 +74,7 @@ public class BakeManifestTests
         Assert.Null(selection.Row);
         Assert.True(selection.MapKnown);
         Assert.Contains("workshop/3113300441, workshop/3500198546", selection.Reason);
-        Assert.Contains("did not report", selection.Reason);
+        Assert.Contains("could not be established", selection.Reason);
     }
 
     [Fact]

@@ -105,8 +105,10 @@ public static class BakeManifest
     /// belong to one of them — a standard bake of the same name is not a substitute. Without,
     /// the name must exist under exactly one identity. Anything else selects nothing.
     /// </summary>
-    /// <param name="noAddonMeansStandard">A recorded demo's header is the full story: no addon
-    /// in it means the standard map. A live server's missing report means nothing — leave false.</param>
+    /// <param name="noAddonMeansStandard">True when "no workshop item" is itself evidence of the
+    /// standard map: a recorded demo's header is the full story, and a live server whose open
+    /// files show the standard map's own package (<see cref="MountedPackages"/>). A live server
+    /// that merely found nothing knows nothing — leave false.</param>
     public static Selection Select(IReadOnlyList<Row> rows, string mapName, IReadOnlyList<string> activeWorkshopIds,
         bool noAddonMeansStandard = false)
     {
@@ -126,8 +128,8 @@ public static class BakeManifest
             string ids = string.Join(", ", activeWorkshopIds);
             return mounted.Count switch
             {
-                1 => new(mounted[0], $"the server reports workshop item {mounted[0].Identity[WorkshopPrefix.Length..]}", true),
-                0 => new(null, $"the server reports workshop item {ids}, which has no bake of this map (bakes exist for: {all})", true),
+                1 => new(mounted[0], $"workshop item {mounted[0].Identity[WorkshopPrefix.Length..]} is the one mounted", true),
+                0 => new(null, $"workshop item {ids} is mounted, which has no bake of this map (bakes exist for: {all})", true),
                 _ => new(null, $"several mounted workshop items hold this map name ({string.Join(", ", mounted.Select(row => row.Identity))})", true),
             };
         }
@@ -135,12 +137,12 @@ public static class BakeManifest
         {
             var standard = candidates.FirstOrDefault(row => row.Identity == StandardIdentity);
             return standard is not null
-                ? new(standard, "no workshop item is named, so it is the standard map", true)
-                : new(null, $"no workshop item is named and there is no standard bake of this map (bakes exist for: {all})", true);
+                ? new(standard, "no workshop item is mounted, so it is the standard map", true)
+                : new(null, $"no workshop item is mounted and there is no standard bake of this map (bakes exist for: {all})", true);
         }
         if (candidates.Count == 1)
             return new(candidates[0], $"{candidates[0].Identity} is the only copy of this map name on the server", true);
-        return new(null, $"the map name exists as {all} and the server did not report which workshop item is loaded", true);
+        return new(null, $"the map name exists as {all} and which of them is loaded could not be established", true);
     }
 
     /// <summary>Whether <paramref name="row"/>'s published bake, with this source CRC, still describes the files on disk.</summary>
