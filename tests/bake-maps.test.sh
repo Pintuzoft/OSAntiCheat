@@ -60,6 +60,7 @@ check "archive keyed by identity" [ -f "$out/archive/workshop/3070226055/de_tosc
 check "legacy history format kept" grep -qP '^\d{4}-\d\d-\d\d\tde_std\t0xaaa1$' "$out/archive/bakes-history.tsv"
 check "identity history written" grep -qP '^\d{4}-\d\d-\d\d\tworkshop/3070226055\tde_toscan_d\t0xbbb1\t' "$out/archive/bakes-history-v2.tsv"
 check "staging left empty" [ -z "$(ls -A "$out/.staging")" ]
+check "baker report kept beside the log" grep -q '"raw_triangles": 120' "$out/logs/standard/de_std.report.json"
 check "VRF litter did not reach the working dir" [ ! -e "$work/cwd/exceptions.txt" ]
 check "upgrade is announced" has "bakes from the previous script"
 

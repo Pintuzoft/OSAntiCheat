@@ -46,7 +46,9 @@
 # is also copied to <output-dir>/archive/<identity>/<map>-<crc>.bvh8 and appended to the era
 # indexes in archive/ (bakes-history.tsv, unchanged three columns; bakes-history-v2.tsv adds
 # the identity, container and tools). Nothing in archive/ is ever overwritten or deleted.
-# Per-bake tool output: <output-dir>/logs/<identity>/<map>.log.
+# Per-bake tool output: <output-dir>/logs/<identity>/<map>.log, and the baker's JSON report
+# (per physics group: surface property, interaction tags, triangles, accepted or not) as
+# <map>.report.json beside it.
 #
 # NEAR-EMPTY BAKES. The baker keeps only the triangles it takes for sight-blocking world
 # geometry and reports "raw=<n>, accepted=<n>". On some maps it keeps almost nothing
@@ -448,6 +450,10 @@ for key in "${keys[@]:-}"; do
     (cd "$staging" && "$baker" --game "$server_root" --map "$map" --vpk "$container" \
         --vrf "$vrf" --output "$stage" --low-priority) > "$log" 2>&1
     bake_rc=$?
+    # The baker's own report (every physics group, its surface property and whether it was
+    # kept) is what explains a thin bake; keep it beside the log instead of losing it with
+    # the staging area.
+    [ -f "${stage%.bvh8}.json" ] && mv -f "${stage%.bvh8}.json" "${log%.log}.report.json"
 
     class=""
     if [ "$bake_rc" != 0 ]; then

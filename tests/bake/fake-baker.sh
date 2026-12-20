@@ -44,5 +44,6 @@ if [ "${3:-}" = sparse ]; then
     echo "BVH8 $map 0x$2 160 $("$vrf" --flavour)" > "$out"
     exit 0
 fi
+echo "{\"map\": \"$map\", \"raw_triangles\": 120, \"accepted_triangles\": 100, \"groups\": []}" > "${out%.bvh8}.json"
 echo "$map: crc=0x$2, raw=120, accepted=100, nodes=1, packets=1, depth=1"
 echo "BVH8 $map 0x$2 100 $("$vrf" --flavour)" > "$out"
