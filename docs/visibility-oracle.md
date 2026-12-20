@@ -140,7 +140,9 @@ container file is gone from the server — stops counting.
 against the map name, not taken in order. Whenever no bake is chosen the log says why —
 `[geo] bake for 'de_island' not used: the map name exists as workshop/3113300441,
 workshop/3500198546 and the server did not report which workshop item is loaded — geo gate
-inactive this map` — and `wallhack.track` runs spotted-only, as it does without a bake.
+inactive, wallhack.track silent this map`. Since v0.9.117 a map without a usable bake raises no
+`wallhack.track` finding at all (`WallhackRequireBake`, default true); set it false for the
+earlier behaviour, where the detector ran ungated on the spotted flags alone.
 
 **Then it checks the bake still describes the disk.** `MapBakeService` re-stats the recorded
 source files (`RequireVerifiedBakes`, default true). If the map changed and no rebake
@@ -186,7 +188,7 @@ What an installation baked by the previous script has, and what happens to it:
   manifest says neither which tools made a bake nor which identity it is). Expect minutes.
 - Until that run has finished, a plugin with `RequireVerifiedBakes` on has nothing it can
   verify and the geo gate is inactive. Order: let the new script finish one `--all` run, then
-  load the new plugin — or load the plugin first and accept spotted-only until the next bake.
+  load the new plugin — or load the plugin first and accept a silent `wallhack.track` until the next bake.
 - Bakes placed by hand as flat `<map>.bvh8` files, with no manifest: set `RequireVerifiedBakes`
   to false and the plugin keeps loading them exactly as before.
 - The flat files are stale from the upgrade on. Delete them once the new layout is in use and

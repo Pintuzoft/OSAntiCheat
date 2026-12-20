@@ -243,7 +243,7 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         });
 
         // Geometric gate: load the current map's bake in the background at every map change.
-        // Missing/invalid bake => geo gating silently inactive (spotted-only behaviour remains).
+        // Missing/invalid bake => no bake loaded; wallhack.track is then silent (WallhackRequireBake).
         RegisterListener<Listeners.OnMapStart>(LoadBakeForMap);
         if (hotReload) LoadBakeForMap(Server.MapName);
 
@@ -637,7 +637,12 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
     {
         int attempt = ++_bakeAttempt;
         _bake.Clear();
-        if (string.IsNullOrWhiteSpace(Config.BakesDir)) return;
+        if (string.IsNullOrWhiteSpace(Config.BakesDir))
+        {
+            if (Config.EnableWallhack && Config.WallhackGeoGate && Config.WallhackRequireBake)
+                Logger.LogInformation("[geo] BakesDir is empty: no bakes, wallhack.track silent (WallhackRequireBake)");
+            return;
+        }
 
         MountedPackages.Identity? previous = null;
         int readings = 0;
@@ -670,7 +675,10 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
         string dir = Path.IsPathRooted(Config.BakesDir)
             ? Config.BakesDir
             : Path.GetFullPath(Path.Combine(ModuleDirectory, Config.BakesDir));
-        _bake.LoadFor(mapName, dir, line => Logger.LogInformation("[geo] {Line}", line),
+        // Every outcome but "loaded" ends "geo gate inactive"; say what that means for findings.
+        string consequence = Config.WallhackGeoGate && Config.WallhackRequireBake
+            ? "geo gate inactive, wallhack.track silent" : "geo gate inactive";
+        _bake.LoadFor(mapName, dir, line => Logger.LogInformation("[geo] {Line}", line.Replace("geo gate inactive", consequence)),
             Config.RequireVerifiedBakes, identity.WorkshopIds,
             standardProven: identity.Origin == MountedPackages.Origin.Standard);
     }
@@ -786,6 +794,11 @@ public sealed class OSAntiCheatPlugin : BasePlugin, IPluginConfig<OSAntiCheatCon
             {
                 var target = bestAim;
                 bool quiet = false;
+                // No usable bake for this map: no finding. Feeding the detector "no target"
+                // also drops any streak it was building.
+                if (!MapBakeService.WallFindingsAllowed(Config.WallhackGeoGate, Config.WallhackRequireBake,
+                        _bake.Current is not null))
+                    target = null;
                 // Geometric gate (measured stack, TODO.md "GEO-GATE-EXPERIMENTET"): the candidate
                 // must be provably occluded by static geometry AND unseen by the observer's whole
                 // team. Applies only when a bake is loaded — otherwise behaviour is unchanged.

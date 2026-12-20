@@ -4,7 +4,7 @@ namespace OSAntiCheat.Visibility;
 /// Owns the current map's bake for live detection. Loading runs on a background task at
 /// map start (a large bake validates in ~100 ms, but the game thread never waits); until
 /// it completes — or if no usable bake exists — <see cref="Current"/> stays null and geo
-/// gating simply doesn't apply (detectors fall back to spotted-only behaviour, never off).
+/// gating has nothing to work with; wallhack.track is then silent unless WallhackRequireBake is off.
 ///
 /// A bake is used only when three things hold: <see cref="BakeManifest"/> can say WHICH bake
 /// belongs to the loaded map (a name shared by a standard map and a workshop item, or by two
@@ -118,6 +118,13 @@ public sealed class MapBakeService
             }
         });
     }
+
+    /// <summary>
+    /// Whether wallhack.track may raise findings right now. With the gate on and a bake
+    /// required, only while a bake is loaded: no bake means no wall to have looked through.
+    /// </summary>
+    public static bool WallFindingsAllowed(bool geoGate, bool requireBake, bool bakeLoaded) =>
+        !geoGate || !requireBake || bakeLoaded;
 
     public void Clear()
     {

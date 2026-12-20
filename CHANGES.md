@@ -4,6 +4,39 @@ Version history for OSAntiCheat, newest first. Every release gets an entry here;
 describes the current state only. Player/admin names follow the pseudonym scheme from
 [TODO.md](TODO.md) (Cn = typed cheater, Gn = griefer, Rn = regular, An = admin).
 
+## v0.9.117 — no wall, no finding
+
+v0.9.116 stopped the plugin from using bakes it could not vouch for. What it did instead was
+the old fallback: with no bake, `wallhack.track` ran ungated on the spotted flags alone — the
+evidence the geo gate was introduced to replace (noise in 65 legit sessions of 313 against 15).
+So the four maps whose bake the baker empties went from silent (a bake with 160 triangles
+blocks nothing, and a candidate must be provably occluded) to ungated. That is the wrong way
+round for a detector whose finding is "followed someone through a wall".
+
+- **`WallhackRequireBake` (default true): without a usable bake, `wallhack.track` raises
+  nothing on that map.** Missing, failed, `filtered-out`, stale, or a shared map name whose
+  identity could not be established — the log line now ends `geo gate inactive, wallhack.track
+  silent`. Set false for the earlier behaviour. No effect with `WallhackGeoGate` off. The
+  other detectors do not use map geometry. **Servers that never baked maps lose
+  `wallhack.track` until they do** (or set this false).
+- **The bake script keeps the baker's per-group report** as `logs/<identity>/<map>.report.json`
+  instead of wiping it with the staging area.
+
+Why some bakes are thin, read from those reports and from CS2FOW 0.3.1's
+`physics_group_accepted` (192 maps, production host, reproduced triangle for triangle on
+Windows): the baker drops a physics group whose surface name contains one of fifteen "porous"
+words (`glass`, `tree`, `window`, `grate`, …) and keeps an untagged group only when its surface
+starts with one of eighteen known opaque ones. `grass`, `snow`, `plastic`, `ladder` and VRF's
+unresolved `vrf_unknown_key_*` are on neither list, so terrain goes: 9.4 % of all triangles are
+dropped as unknown surface, 2.6 % as porous; 13 maps lose more than half of their raw
+triangles, 8 more lose 20–50 %. On the three nuke reskins nearly the whole world is one group
+with surface `glass`. A thin bake is still safe to use — a candidate survives only where the
+bake says the line is blocked, so missing walls make the detector blind there, never wrong —
+which is why no completeness threshold was added: the shares run continuously from 0 to 99 %,
+and triangle counts do not say how much sight is missing. The 2 % `filtered-out` rule stays;
+with `WallhackRequireBake` those maps are silent again. Config schema 33. 230 unit tests,
+108 bake-script checks.
+
 ## v0.9.116 — a wall from last month's map is not a wall (bake failures, and what the gate did with the leftovers)
 
 The morning bake on the workshop server ended `0 baked, 158 skipped, 30 failed` — de_inferno,

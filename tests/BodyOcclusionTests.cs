@@ -97,6 +97,32 @@ public class MapBakeServiceTests
             && line.Contains("verified: sources unchanged"));
     }
 
+    [Theory]
+    // gate, requireBake, bakeLoaded -> findings allowed
+    [InlineData(true, true, true, true)]
+    [InlineData(true, true, false, false)]   // the rule: no usable bake, no finding
+    [InlineData(true, false, false, true)]   // opted out: ungated without a bake, as before 0.9.117
+    [InlineData(false, true, false, true)]   // gate off: geometry plays no part, nothing to require
+    [InlineData(false, false, true, true)]
+    public void WallFindings_NeedABakeWhileTheGateIsOn(bool gate, bool require, bool loaded, bool allowed)
+        => Assert.Equal(allowed, MapBakeService.WallFindingsAllowed(gate, require, loaded));
+
+    [Fact]
+    public void FilteredOutBake_LeavesNoBakeLoaded()
+    {
+        // de_nuke_night after the baker emptied it: a failed row with no published bake.
+        var dir = NewDir();
+        File.WriteAllLines(Path.Combine(dir, BakeManifest.FileName),
+        [
+            "#osac-bake-manifest v3",
+            "workshop/3253703883\ttest_map\tfailed\tfiltered-out\t/srv/x.vpk\tx.vpk|1|1\ttools\t-\t-\t-\t-\t-\t-",
+        ]);
+        var (bake, log) = Load(dir, workshopIds: ["3253703883"]);
+        Assert.Null(bake);
+        Assert.Contains(log, line => line.Contains("filtered-out") && line.Contains("geo gate inactive"));
+        Assert.False(MapBakeService.WallFindingsAllowed(true, true, bake is not null));
+    }
+
     [Fact]
     public void StandardCopyOfASharedName_LoadsOnceTheStandardPackageIsProven()
     {

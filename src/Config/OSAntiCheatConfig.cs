@@ -15,7 +15,7 @@ public sealed class OSAntiCheatConfig : BasePluginConfig
     // below. Pinned server values must therefore live in OSAntiCheat.local.json (the overlay, v0.9.97),
     // which regeneration never touches. After any schema-bump release: verify the overlay file exists
     // and that the load log shows its keys applied.
-    public override int Version { get; set; } = 32;
+    public override int Version { get; set; } = 33;
 
     /// <summary>
     /// Include bots as detection subjects. Bots have perfect server-driven aim so they trip the
@@ -498,8 +498,8 @@ public sealed class OSAntiCheatConfig : BasePluginConfig
 
     // Geometric gate (CS2FOW .bvh8 bakes; see docs/visibility-oracle.md). On by default since
     // v0.9.96+: live-validated across 27 maps (2026-08, bake-on-load held throughout). With no
-    // bake for the current map the gate simply doesn't apply — the detector falls back to
-    // spotted-only behaviour, never off.
+    // usable bake for the current map wallhack.track is silent (WallhackRequireBake, v0.9.117);
+    // before that it fell back to spotted-only behaviour.
 
     /// <summary>Require wallhack.track candidates to be provably occluded by static geometry AND
     /// unspotted by the observer's entire team. Measured (21 demos, 313 sessions): legit noise
@@ -518,12 +518,22 @@ public sealed class OSAntiCheatConfig : BasePluginConfig
     /// <c>bake-maps.sh</c>) shows that the map files it was built from are unchanged. A failed
     /// rebake leaves the previous bake on disk, and without this check the gate would keep
     /// judging occlusion against walls from the map's previous version. Unverifiable = the
-    /// geo gate is inactive for that map (spotted-only behaviour, as with no bake). Set false
+    /// geo gate is inactive for that map (as with no bake; see WallhackRequireBake). Set false
     /// only when bakes are placed by hand as flat <c>&lt;map&gt;.bvh8</c> files (e.g. downloaded
     /// from CS2FOW's releases) and kept current by other means. Which bake belongs to the loaded
     /// map is decided from the manifest either way: an ambiguous map name never gets a bake.</summary>
     [JsonPropertyName("RequireVerifiedBakes")]
     public bool RequireVerifiedBakes { get; set; } = true;
+
+    /// <summary>With the geo gate on, wallhack.track raises nothing on a map that has no usable
+    /// bake — missing, failed, emptied by the baker (<c>filtered-out</c>), changed since it was
+    /// baked, or a map name whose identity could not be established. A through-wall finding
+    /// needs a wall; the spotted flags alone are the pre-gate evidence the gate was built to
+    /// replace (65 legit sessions with noise against 15). Set false to get the old behaviour:
+    /// without a bake the detector runs ungated. No effect when <c>WallhackGeoGate</c> is off.
+    /// The other detectors do not use map geometry and are unaffected.</summary>
+    [JsonPropertyName("WallhackRequireBake")]
+    public bool WallhackRequireBake { get; set; } = true;
 
     /// <summary>Enemy speed (u/s) at or below which it emits no footsteps. A geo-gated signal on
     /// such a silent enemy has no legitimate information channel at all (~1% of legit sessions);
