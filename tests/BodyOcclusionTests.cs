@@ -69,11 +69,13 @@ public class MapBakeServiceTests
     private static readonly BakeManifest.FileStat Unchanged = _ => (500, 1700000000);
 
     private static (Bvh8Map? Bake, List<string> Log) Load(string dir, bool requireVerified = true,
-        string[]? workshopIds = null, BakeManifest.FileStat? stat = null, string map = "test_map")
+        string[]? workshopIds = null, BakeManifest.FileStat? stat = null, string map = "test_map",
+        bool standardProven = false)
     {
         var service = new MapBakeService();
         var log = new List<string>();
-        service.LoadFor(map, dir, line => { lock (log) log.Add(line); }, requireVerified, workshopIds, stat ?? Unchanged);
+        service.LoadFor(map, dir, line => { lock (log) log.Add(line); }, requireVerified, workshopIds, stat ?? Unchanged,
+            standardProven);
         var deadline = DateTime.UtcNow.AddMilliseconds(5000);
         while (DateTime.UtcNow < deadline)
         {
@@ -93,6 +95,39 @@ public class MapBakeServiceTests
         Assert.NotNull(bake);
         Assert.Contains(log, line => line.Contains("geo gate active") && line.Contains("standard")
             && line.Contains("verified: sources unchanged"));
+    }
+
+    [Fact]
+    public void StandardCopyOfASharedName_LoadsOnceTheStandardPackageIsProven()
+    {
+        // de_nuke / de_train on the live server: a standard copy and a workshop copy of one name.
+        var dir = NewDir();
+        WriteBake(dir, "standard/test_map.bvh8");
+        WriteBake(dir, "workshop/3070284539/test_map.bvh8");
+        WriteManifest(dir, Row("standard"), Row("workshop/3070284539"));
+
+        var (unknown, unknownLog) = Load(dir);
+        Assert.Null(unknown);
+        Assert.Contains(unknownLog, line => line.Contains("could not be established") && line.Contains("geo gate inactive"));
+
+        var (standard, standardLog) = Load(dir, standardProven: true);
+        Assert.NotNull(standard);
+        Assert.Contains(standardLog, line => line.Contains("geo gate active") && line.Contains("standard: no workshop item is mounted"));
+
+        var (workshop, workshopLog) = Load(dir, workshopIds: ["3070284539"]);
+        Assert.NotNull(workshop);
+        Assert.Contains(workshopLog, line => line.Contains("workshop/3070284539"));
+    }
+
+    [Fact]
+    public void ProvenStandardMapWithoutAStandardBake_DoesNotBorrowTheWorkshopOne()
+    {
+        var dir = NewDir();
+        WriteBake(dir, "workshop/3070284539/test_map.bvh8");
+        WriteManifest(dir, Row("workshop/3070284539"));
+        var (bake, log) = Load(dir, standardProven: true);
+        Assert.Null(bake);
+        Assert.Contains(log, line => line.Contains("no standard bake") && line.Contains("geo gate inactive"));
     }
 
     [Fact]
@@ -121,7 +156,7 @@ public class MapBakeServiceTests
             var (bake, log) = Load(dir, requireVerified);
             Assert.Null(bake);
             Assert.Contains(log, line => line.Contains("workshop/3113300441, workshop/3500198546")
-                && line.Contains("did not report") && line.Contains("geo gate inactive"));
+                && line.Contains("could not be established") && line.Contains("geo gate inactive"));
         }
     }
 
@@ -135,7 +170,7 @@ public class MapBakeServiceTests
             Row("workshop/3500198546"));
         var (unknown, unknownLog) = Load(dir);
         Assert.Null(unknown);
-        Assert.Contains(unknownLog, line => line.Contains("did not report") && line.Contains("geo gate inactive"));
+        Assert.Contains(unknownLog, line => line.Contains("could not be established") && line.Contains("geo gate inactive"));
 
         var (failedVariant, failedLog) = Load(dir, workshopIds: ["3113300441"]);
         Assert.Null(failedVariant);

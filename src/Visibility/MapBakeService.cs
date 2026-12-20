@@ -24,13 +24,15 @@ public sealed class MapBakeService
     /// <summary>
     /// Kicks off a background load of the bake for <paramref name="mapName"/>, replacing
     /// whatever was loaded before. <paramref name="log"/> receives one line describing the
-    /// outcome. <paramref name="activeWorkshopIds"/> are the workshop items the server reports
-    /// as mounted (empty = not known). With <paramref name="requireVerified"/> off, source
+    /// outcome. <paramref name="activeWorkshopIds"/> are the workshop items found mounted
+    /// (empty = not known, unless <paramref name="standardProven"/> says the standard map's own
+    /// package is the one that is open). With <paramref name="requireVerified"/> off, source
     /// files are not checked, and a directory without a manifest falls back to the flat
     /// <c>{bakesDir}/{mapName}.bvh8</c> of hand-placed bakes.
     /// </summary>
     public void LoadFor(string mapName, string bakesDir, Action<string> log, bool requireVerified = true,
-        IReadOnlyList<string>? activeWorkshopIds = null, BakeManifest.FileStat? stat = null)
+        IReadOnlyList<string>? activeWorkshopIds = null, BakeManifest.FileStat? stat = null,
+        bool standardProven = false)
     {
         int generation = Interlocked.Increment(ref _generation);
         _current = null;
@@ -43,7 +45,7 @@ public sealed class MapBakeService
                 string path, identity, trust;
                 BakeManifest.Row? row = null;
                 var rows = BakeManifest.Read(bakesDir, out string manifestError);
-                var selection = rows is null ? default : BakeManifest.Select(rows, mapName, activeWorkshopIds);
+                var selection = rows is null ? default : BakeManifest.Select(rows, mapName, activeWorkshopIds, standardProven);
                 if (rows is not null && selection.Row is not null)
                 {
                     row = selection.Row;

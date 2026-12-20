@@ -44,13 +44,14 @@ describe only one of them, and the old script took whichever `find` listed last.
 - **`bake-manifest.tsv`** records, per identity and map, the source files a bake was built
   from (every multipart segment included), its CRC, the tools and the container. A tool
   change rebuilds; unchanged maps are still skipped.
-- **The plugin picks the bake of the map that is loaded.** It reads the mounted workshop item
-  from the engine's `server_spawn` event and matches it against the manifest by workshop id
-  and map name. A name that exists under several identities with no item reported gets no
-  bake; a reported item without a bake does not borrow another identity's. A variant that
-  failed, was skipped or was never attempted still has a manifest row and still counts, so
-  its sibling is never taken for the only map of that name. Either way the log says why and
-  the detector runs spotted-only.
+- **The plugin picks the bake of the map that is loaded.** It reads which map package the
+  server process holds open — a workshop item's `<id>.vpk` or the game's `maps/<map>.vpk` —
+  and matches workshop id and map name against the manifest. A workshop item without a bake
+  does not borrow another identity's; "standard" takes the standard package being open, never
+  just the absence of an item; anything inconclusive leaves a shared name without a bake. A
+  variant that failed, was skipped or was never attempted still has a manifest row and still
+  counts, so its sibling is never taken for the only map of that name. Either way the log
+  says why and the detector runs spotted-only.
 - **…and only while its sources are unchanged** (`RequireVerifiedBakes`, default true):
   `[geo] bake for '<map>' NOT TRUSTED: <why> — geo gate inactive this map`. No threshold
   changed.
@@ -72,11 +73,18 @@ each direction, all starting exactly on a surface where either bake flips under 
 
 Existing installations keep everything they have — flat bakes, `manifest.tsv`, the flat
 archive and the three-column `bakes-history.tsv` are never rewritten — and the cron line and
-`BakesDir` do not change. The first run bakes every map once into the new layout. **Not
-verified: that `server_spawn` reports the workshop item on a live server** — the event exists
-in the API and the same value is in every demo header, but it has not been observed live; the
-plugin logs it at each map start, and until it is seen the seven shared names simply run
-without a bake. See [docs/visibility-oracle.md](docs/visibility-oracle.md) for upgrade order
+`BakesDir` do not change. The first run bakes every map once into the new layout.
+
+How the loaded map is identified was settled on the live server with a separate read-only
+plugin (`tools/MapIdentityProbe`): `server_spawn`, the first design, is never delivered to
+plugins (five maps of five) and no ConVar or other event names the item; the open packages
+did, for the winter and summer `de_island`, a multi-map item (`host_workshop_map 3253703883`
+loaded `de_nuke_night`, not `de_nuke`), standard `de_nuke` and `de_train`, and the workshop
+`de_train`. At the instant of map start the packages are not always open yet (three maps of
+nine); at 3 s they were, every time. **Not verified: this build's own reading on a live
+server** (the probe's was), the standard-only server, and Windows — where there is no such
+file list and shared names simply run without a bake.
+See [docs/visibility-oracle.md](docs/visibility-oracle.md) for upgrade order
 and rollback.
 
 Config schema v32 (`RequireVerifiedBakes`). 209 tests, 89 script checks.
