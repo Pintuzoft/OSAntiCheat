@@ -48,6 +48,15 @@
 # the identity, container and tools). Nothing in archive/ is ever overwritten or deleted.
 # Per-bake tool output: <output-dir>/logs/<identity>/<map>.log.
 #
+# NEAR-EMPTY BAKES. The baker keeps only the triangles it takes for sight-blocking world
+# geometry and reports "raw=<n>, accepted=<n>". On some maps it keeps almost nothing
+# (de_nuke_night: 160 of 285,918) and still writes a file that validates — a bake through
+# which everything is visible. A bake that keeps less than MIN_ACCEPTED_PERCENT (default 2)
+# of the map's triangles fails as "filtered-out" and is not published; an already published
+# copy of that same near-empty bake is withdrawn (its archive copy stays). Measured on the
+# production host, 192 maps, 2026-12-20: four at 0.06-0.60 %, the next at 5.2 %, the rest
+# 14-99.9 % with a median of 92 %.
+#
 # UPGRADING. Bakes written by the previous script (<output-dir>/<map>.bvh8, manifest.tsv,
 # archive/<map>-<crc>.bvh8) are left exactly as they are and are no longer updated. The first
 # run of this script bakes every map once into the new layout.
@@ -343,6 +352,21 @@ write_manifest() {
     } > "$manifest.tmp" && mv -f "$manifest.tmp" "$manifest"
 }
 
+MIN_ACCEPTED_PERCENT=${MIN_ACCEPTED_PERCENT:-2}
+
+# The share of the map's triangles the baker kept, from its "raw=<n>, accepted=<n>" line in a
+# per-bake log: prints "<raw> <accepted>" and succeeds only when that share is below the
+# minimum. A log without the line says nothing and passes.
+kept_too_little() {
+    local log=$1 line raw accepted
+    [ -f "$log" ] || return 1
+    line=$(grep -oE 'raw=[0-9]+, accepted=[0-9]+' "$log" | tail -1) || return 1
+    raw=${line#raw=}; raw=${raw%%,*}; accepted=${line##*accepted=}
+    [ -n "$raw" ] && [ -n "$accepted" ] && [ "$raw" -gt 0 ] 2>/dev/null || return 1
+    [ $((accepted * 100)) -lt $((raw * MIN_ACCEPTED_PERCENT)) ] || return 1
+    echo "$raw $accepted"
+}
+
 # Sort the baker/VRF output of a failed bake into a cause an operator can act on.
 classify_failure() {
     local log=$1
@@ -408,7 +432,8 @@ for key in "${keys[@]:-}"; do
     current_src=$(sources_fp "$container")
     if [ "$force" = 0 ] && [ -f "$published" ] && [ "${m_status[$key]:-}" = "ok" ] \
         && [ "${g_src[$key]:-}" = "$current_src" ] && [ "${g_tools[$key]:-}" = "$tools_fp" ] \
-        && [ "${g_container[$key]:-}" = "$container" ]; then
+        && [ "${g_container[$key]:-}" = "$container" ] \
+        && ! kept_too_little "$output_dir/logs/$identity/$map.log" > /dev/null; then
         skipped=$((skipped + 1))
         continue
     fi
@@ -435,6 +460,9 @@ for key in "${keys[@]:-}"; do
         if [ "$baked_map" != "$map" ] || [ -z "$crc" ] || [ "${triangles:-0}" -le 0 ] 2>/dev/null; then
             echo "validation: inspect says map='$baked_map' crc='$crc' triangles='$triangles'" >> "$log"
             class="invalid-output"
+        elif kept=$(kept_too_little "$log"); then
+            echo "validation: the baker kept ${kept#* } of ${kept% *} triangles, under $MIN_ACCEPTED_PERCENT % — a bake nearly everything is visible through" >> "$log"
+            class="filtered-out"
         fi
     fi
 
@@ -456,6 +484,20 @@ for key in "${keys[@]:-}"; do
             { grep -E 'Exception|cs2fow_baker:|validation:' "$log" || tail -5 "$log"; } | head -6 | sed 's/^/     /'
             [ -n "$probe" ] && echo "$probe" | sed 's/^/     /'
             failed+=("$name [$class]")
+        fi
+        if [ "$class" = "filtered-out" ] && [ -f "$published" ] \
+            && old_info=$("$baker" --inspect-bvh8 "$published" 2>/dev/null) \
+            && [ "$(json_field "$old_info" source_crc32)" = "$crc" ] \
+            && [ "$(json_field "$old_info" triangles)" = "$triangles" ]; then
+            # The published file is this same near-empty bake, written before the rule existed.
+            archived="$output_dir/archive/$identity/$map-$crc.bvh8"
+            mkdir -p "$(dirname "$archived")"
+            [ -f "$archived" ] || cp -p "$published" "$archived"
+            if [ -f "$archived" ]; then
+                rm -f "$published"
+                g_src[$key]=""; g_crc[$key]=""; g_tools[$key]=""; g_date[$key]=""; g_container[$key]=""
+                echo "     the published $name.bvh8 was this same near-empty bake: withdrawn (kept as ${archived#"$output_dir"/})"
+            fi
         fi
         [ -f "$published" ] && echo "     the published $name.bvh8 is left as it was"
         [ "$class" = "tool-missing" ] && { write_manifest; die "the VRF CLI disappeared mid-run"; }

@@ -58,6 +58,11 @@ describe only one of them, and the old script took whichever `find` listed last.
 - **Recorded demos name their map too.** `CDemoFileHeader.addons` carries the workshop item
   (checked on six archive demos; a 2026-09-20 `de_island` is item 3500198546, the summer
   map). `DemoMapIdentity` reads it and `tools/Sweep --bakes` selects the bake from it.
+- **A bake the baker emptied is not a bake.** On four of 192 maps the baker keeps 0.06–0.60 %
+  of the triangles (`de_nuke_night`: 160 of 285,918) and writes a file that validates — the
+  gate then sees clear sight everywhere. Under 2 % kept now fails as `filtered-out`: nothing
+  is published and the map runs spotted-only. The next-lowest map keeps 5.2 %, the median
+  92 %. Production has carried such a bake of `de_nuke_night` since before this change.
 - **Failures say what failed**: `unsupported-format`, `no-physics-glb`, `name-mismatch`
   (physics exists under another map name), `invalid-output`, …; scenes with no world physics
   at all are listed in their own section; `skip-maps.txt` leaves a named stub out on purpose.
